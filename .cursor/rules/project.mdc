@@ -1,0 +1,2 @@
+- Real place: a Bangalore corridor from OpenStreetMap; each signalised junction is one agent; all coordinates in lat/lon.
+- The frontend must work in replay mode (saved JSON runs) with no backend; live mode is an optional extra.
