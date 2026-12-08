@@ -13,7 +13,7 @@ DEFAULT_NET = (
     Path(__file__).resolve().parents[1]
     / "network"
     / "whitefield"
-    / "whitefield_v2.net.xml"
+    / "whitefield_v3.net.xml"
 )
 EMERGENCY = "emergency"
 

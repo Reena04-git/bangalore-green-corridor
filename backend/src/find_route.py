@@ -14,7 +14,7 @@ DEFAULT_NET = (
     Path(__file__).resolve().parents[1]
     / "network"
     / "whitefield"
-    / "whitefield_v2.net.xml"
+    / "whitefield_v3.net.xml"
 )
 EMERGENCY = "emergency"
 
@@ -45,7 +45,7 @@ def require_edge(net, edge_id, role, vclass):
     except KeyError:
         sys.exit(
             f"Unknown {role} edge '{edge_id}'. "
-            "Use an edge id from whitefield_v2.net.xml (not a junction id)."
+            "Use an edge id from the merged Whitefield .net.xml (not a junction id)."
         )
     if edge.getFunction():
         sys.exit(
