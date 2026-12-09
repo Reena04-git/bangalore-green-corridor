@@ -4,7 +4,20 @@ Only implementations may communicate with a SUMO process.
 """
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from typing import Protocol
+
+
+@dataclass(frozen=True)
+class AgentPerception:
+    """Read-only state observed for one controlled junction agent."""
+
+    agent_id: str
+    queue_length: int
+    waiting_time_s: float
+    current_phases: dict[str, int]
+    phase_elapsed_s: dict[str, float]
+    ambulance_position: dict[str, object] | None
 
 
 class SensorInterface(Protocol):
@@ -12,6 +25,21 @@ class SensorInterface(Protocol):
 
     def approaching_vehicle_count(self, tls_id: str) -> int:
         """Return the number of vehicles approaching a traffic light."""
+
+    def agent_perception(self, agent_id: str) -> AgentPerception:
+        """Return a queue, waiting-time, signal and ambulance snapshot."""
+
+    def record_ambulance_junction_entries(self) -> list[dict[str, object]]:
+        """Return junction-entry events observed during the latest step."""
+
+    def ambulance_lane_transition(self) -> dict[str, object] | None:
+        """Return the ambulance's lane transition observed during the latest step."""
+
+    def ambulance_position(self) -> dict[str, object] | None:
+        """Return the ambulance's current position in geographic coordinates."""
+
+    def replay_snapshot(self) -> dict[str, object]:
+        """Return a timestamped observation for optional replay recording."""
 
 
 class SignalControllerInterface(ABC):

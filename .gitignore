@@ -214,6 +214,11 @@ tempCodeRunnerFile.py
 # PyPI configuration file
 .pypirc
 
+# Large SUMO simulation artifacts; retain the compact summaries.
+results/simulations/*/*.log
+results/simulations/*/*.xml
+results/simulations/*/*.jsonl
+
 # Marimo
 marimo/_static/
 marimo/_lsp/
@@ -221,3 +226,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Generated SUMO demand files
+backend/network/whitefield/demand/
+
+# Ignore generated simulation run folders (final summaries already staged)
+results/simulations/*/

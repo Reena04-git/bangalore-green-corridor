@@ -1,0 +1,102 @@
+{
+  "ambulance": false,
+  "ambulance_actual_insertion_s": null,
+  "ambulance_arrival_s": null,
+  "ambulance_junction_entries": 0,
+  "ambulance_junction_timeline": [],
+  "ambulance_pending_insertion_delay_s": null,
+  "ambulance_planned_departure_s": null,
+  "ambulance_red_entries": 0,
+  "ambulance_route_length_m": null,
+  "ambulance_stops": null,
+  "ambulance_travel_time_s": null,
+  "ambulance_tripinfo_departure_delay_s": null,
+  "base_demand_flow_rates_vehicles_per_hour": {
+    "auto": 300,
+    "bus": 100,
+    "car": 1300,
+    "motorcycle": 700
+  },
+  "controller": "fixed",
+  "corridor_flow_rates_vehicles_per_hour": {
+    "auto": 30.0,
+    "bus": 10.0,
+    "car": 130.0,
+    "motorcycle": 70.0
+  },
+  "corridor_vehicles_planned": 121,
+  "demand_flow_rates_vehicles_per_hour": {
+    "auto": 330.0,
+    "bus": 110.0,
+    "car": 1430.0,
+    "motorcycle": 770.0
+  },
+  "event_log_path": "results/simulations/congested_seed1_fixed_no_ambulance/events.jsonl",
+  "fcd_path": null,
+  "max_steps": 5400,
+  "mean_time_loss_s": 386.177,
+  "mean_trip_duration_s": 1083.688,
+  "mean_trip_length_m": 7041.839,
+  "od_pairs": 100,
+  "replay_observations": 0,
+  "replay_path": null,
+  "route_id": null,
+  "run_id": "congested_seed1_fixed_no_ambulance",
+  "scenario": "congested",
+  "seed": 1,
+  "sumo_log_path": "results/simulations/congested_seed1_fixed_no_ambulance/sumo.log",
+  "teleport_percentage": 0.7,
+  "teleport_vehicle_ids": [
+    "bus_000968",
+    "bus_001002",
+    "bus_001016",
+    "car_000097",
+    "car_000257",
+    "car_000304",
+    "car_000306",
+    "car_000550",
+    "motorcycle_000717"
+  ],
+  "teleports": 9,
+  "time_to_teleport_s": 300,
+  "trip_metrics_by_vehicle_type": {
+    "auto": {
+      "completed": 153,
+      "mean_departure_delay_s": 0.524,
+      "mean_duration_s": 1013.523,
+      "mean_route_length_m": 6563.657,
+      "mean_time_loss_s": 361.863,
+      "mean_waiting_time_s": 277.013
+    },
+    "bus": {
+      "completed": 63,
+      "mean_departure_delay_s": 0.67,
+      "mean_duration_s": 1309.476,
+      "mean_route_length_m": 7438.911,
+      "mean_time_loss_s": 564.049,
+      "mean_waiting_time_s": 435.206
+    },
+    "car": {
+      "completed": 709,
+      "mean_departure_delay_s": 0.575,
+      "mean_duration_s": 1069.986,
+      "mean_route_length_m": 7304.651,
+      "mean_time_loss_s": 343.215,
+      "mean_waiting_time_s": 252.217
+    },
+    "motorcycle": {
+      "completed": 337,
+      "mean_departure_delay_s": 0.493,
+      "mean_duration_s": 1102.16,
+      "mean_route_length_m": 6631.786,
+      "mean_time_loss_s": 454.348,
+      "mean_waiting_time_s": 362.599
+    }
+  },
+  "tripinfo_path": "results/simulations/congested_seed1_fixed_no_ambulance/tripinfo.xml",
+  "vehicles_completed": 1262,
+  "vehicles_inserted": 1285,
+  "vehicles_not_inserted": 0,
+  "vehicles_planned": 1285,
+  "vehicles_unfinished": 23
+}

@@ -1,0 +1,92 @@
+{
+  "ambulance": false,
+  "ambulance_actual_insertion_s": null,
+  "ambulance_arrival_s": null,
+  "ambulance_junction_entries": 0,
+  "ambulance_junction_timeline": [],
+  "ambulance_pending_insertion_delay_s": null,
+  "ambulance_planned_departure_s": null,
+  "ambulance_red_entries": 0,
+  "ambulance_route_length_m": null,
+  "ambulance_stops": null,
+  "ambulance_travel_time_s": null,
+  "ambulance_tripinfo_departure_delay_s": null,
+  "base_demand_flow_rates_vehicles_per_hour": {
+    "auto": 150,
+    "bus": 50,
+    "car": 600,
+    "motorcycle": 400
+  },
+  "controller": "fixed",
+  "corridor_flow_rates_vehicles_per_hour": {
+    "auto": 15.0,
+    "bus": 5.0,
+    "car": 60.0,
+    "motorcycle": 40.0
+  },
+  "corridor_vehicles_planned": 63,
+  "demand_flow_rates_vehicles_per_hour": {
+    "auto": 165.0,
+    "bus": 55.0,
+    "car": 660.0,
+    "motorcycle": 440.0
+  },
+  "event_log_path": "results/simulations/offpeak_seed1_fixed_no_ambulance/events.jsonl",
+  "fcd_path": null,
+  "max_steps": 5400,
+  "mean_time_loss_s": 144.136,
+  "mean_trip_duration_s": 839.863,
+  "mean_trip_length_m": 7000.912,
+  "od_pairs": 100,
+  "replay_observations": 0,
+  "replay_path": null,
+  "route_id": null,
+  "run_id": "offpeak_seed1_fixed_no_ambulance",
+  "scenario": "offpeak",
+  "seed": 1,
+  "sumo_log_path": "results/simulations/offpeak_seed1_fixed_no_ambulance/sumo.log",
+  "teleport_percentage": 0.0,
+  "teleport_vehicle_ids": [],
+  "teleports": 0,
+  "time_to_teleport_s": 300,
+  "trip_metrics_by_vehicle_type": {
+    "auto": {
+      "completed": 82,
+      "mean_departure_delay_s": 0.506,
+      "mean_duration_s": 935.951,
+      "mean_route_length_m": 7460.843,
+      "mean_time_loss_s": 179.409,
+      "mean_waiting_time_s": 107.183
+    },
+    "bus": {
+      "completed": 22,
+      "mean_departure_delay_s": 0.665,
+      "mean_duration_s": 902.682,
+      "mean_route_length_m": 7128.015,
+      "mean_time_loss_s": 182.03,
+      "mean_waiting_time_s": 101.318
+    },
+    "car": {
+      "completed": 329,
+      "mean_departure_delay_s": 0.484,
+      "mean_duration_s": 846.96,
+      "mean_route_length_m": 7197.363,
+      "mean_time_loss_s": 130.663,
+      "mean_waiting_time_s": 67.271
+    },
+    "motorcycle": {
+      "completed": 215,
+      "mean_departure_delay_s": 0.56,
+      "mean_duration_s": 785.926,
+      "mean_route_length_m": 6511.875,
+      "mean_time_loss_s": 147.424,
+      "mean_waiting_time_s": 92.102
+    }
+  },
+  "tripinfo_path": "results/simulations/offpeak_seed1_fixed_no_ambulance/tripinfo.xml",
+  "vehicles_completed": 648,
+  "vehicles_inserted": 648,
+  "vehicles_not_inserted": 0,
+  "vehicles_planned": 648,
+  "vehicles_unfinished": 0
+}
