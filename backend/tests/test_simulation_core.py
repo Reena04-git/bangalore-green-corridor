@@ -33,6 +33,7 @@ def test_signals_off_comparison_rejects_an_ambulance():
         )
 
 
+@pytest.mark.slow
 def test_same_seed_reproduces_offpeak_output():
     first = run_simulation(
         scenario="offpeak",
@@ -52,6 +53,7 @@ def test_same_seed_reproduces_offpeak_output():
     assert first == second
 
 
+@pytest.mark.slow
 def test_ambulance_junction_entries_are_not_on_red():
     result = run_simulation(
         scenario="offpeak",

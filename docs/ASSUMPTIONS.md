@@ -247,6 +247,44 @@ python -m backend.src.runner --scenario offpeak --seed 1 \
   --controller signals_off --no-ambulance
 ```
 
+## Experiment matrix and evaluation analysis
+
+`backend/experiments/config.yaml` defines the scenario list, tuning seeds
+1-5, evaluation seeds 6-15, and ambulance routes 1-3. Only the fixed-time
+controller is enabled: adaptive and full controllers remain disabled until
+their implementations exist. Every experiment run includes an ambulance;
+civilian metrics exclude it. The ambulance keeps SUMO's default signal
+behavior.
+
+Run the evaluation matrix and produce the report with:
+
+```sh
+python -m pip install -r backend/experiments/requirements.txt
+python -m backend.experiments.run_matrix --seed-set evaluation
+python analysis/analyze.py
+```
+
+The runner uses at most `max(1, CPU count - 2)` worker processes, assigns a
+distinct local TraCI port to each worker, and records successful and failed
+runs in `results/runs.csv` and one-row-per-run `results/runs.jsonl`.
+Successful runs already in the CSV are skipped on resume; failed runs are
+retried. Progress is appended to `results/run_matrix.log`.
+
+Per-run queue lengths sum halting vehicles on each agent's incoming
+approaches, sampled at 10-second simulation-time intervals. The analysis
+reports means, sample standard deviations, and two-sided 95% Student t
+intervals; paired effects match scenario, seed, and route against the fixed
+baseline. Only successful runs with evaluation seeds are included in
+`results/summary.json` and `results/summary.md`.
+
+For a small offpeak fixed-controller smoke batch:
+
+```sh
+python -m backend.experiments.run_matrix \
+  --scenarios offpeak --seeds 6 7 --controllers fixed --routes 1
+python analysis/analyze.py
+```
+
 ### Seed 1 fixed-time run results
 
 These are the six full-duration headless SUMO 1.25.0 runs with
@@ -284,7 +322,7 @@ pending-insertion delay (tripinfo rounds this to 0.03 s). The six-run table
 reports travel from actual insertion: 624 s offpeak, 714 s peak, and 721 s
 congested. The corridor-specific demand therefore changes the ambulance
 experience; this is no longer the identical 699 s result from the earlier
-no-dedicated-flow model.
+model run before dedicated corridor flows were added.
 
 The five requested departure overrides (seconds after simulation start) were
 also run in offpeak and peak with seed 1. Each duration is measured from

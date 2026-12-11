@@ -29,6 +29,9 @@ class SensorInterface(Protocol):
     def agent_perception(self, agent_id: str) -> AgentPerception:
         """Return a queue, waiting-time, signal and ambulance snapshot."""
 
+    def agent_queue_lengths(self) -> dict[str, int]:
+        """Return queued vehicles on each agent's incoming approaches."""
+
     def record_ambulance_junction_entries(self) -> list[dict[str, object]]:
         """Return junction-entry events observed during the latest step."""
 

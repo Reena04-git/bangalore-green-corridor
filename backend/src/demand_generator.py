@@ -7,6 +7,7 @@ import math
 import os
 import random
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
@@ -415,11 +416,22 @@ def generate_demand_file(
         )
 
     ET.indent(route_root, space="  ")
-    ET.ElementTree(route_root).write(
-        destination_path,
-        encoding="utf-8",
-        xml_declaration=True,
-    )
+    with tempfile.NamedTemporaryFile(
+        dir=config.DEMAND_DIR,
+        prefix=f"{filename}.",
+        suffix=".tmp",
+        delete=False,
+    ) as temporary_file:
+        temporary_path = Path(temporary_file.name)
+    try:
+        ET.ElementTree(route_root).write(
+            temporary_path,
+            encoding="utf-8",
+            xml_declaration=True,
+        )
+        os.replace(temporary_path, destination_path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
     return DemandFile(
         path=destination_path,
         planned_vehicle_count=len(planned_vehicles),

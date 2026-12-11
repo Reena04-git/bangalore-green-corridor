@@ -1,0 +1,35 @@
+controllers:
+  - name: fixed
+    enabled: true
+  - name: adaptive
+    enabled: false
+  - name: full
+    enabled: false
+scenarios:
+  - offpeak
+  - peak
+  - congested
+seeds:
+  tuning:
+    - 1
+    - 2
+    - 3
+    - 4
+    - 5
+  evaluation:
+    - 6
+    - 7
+    - 8
+    - 9
+    - 10
+    - 11
+    - 12
+    - 13
+    - 14
+    - 15
+routes:
+  - 1
+  - 2
+  - 3
+# Target size requested for the full runtime projection; only fixed is runnable.
+runtime_estimate_configs: 4

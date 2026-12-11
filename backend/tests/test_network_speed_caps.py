@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT / "backend" / "src"))
 from collections import defaultdict
 import xml.etree.ElementTree as ET
 
-from patch_whitefield_speeds import (
+from patch_network_speeds import (
     parse_maxspeed_kmh,
     patch_edge,
     patch_type,

@@ -1,0 +1,75 @@
+name: Whitefield
+bbox:
+  south: 12.960407248083174
+  west: 77.71047878265382
+  north: 13.013331647526519
+  east: 77.75326967239381
+network_file: whitefield_v3.net.xml
+source_network_file: whitefield_v2.net.xml
+osm_file: osm_bbox.osm.xml.gz
+agents_file: agents.json
+ambulance_routes_file: ambulance_routes.json
+single_ambulance_route_file: ambulance_route.json
+demand_directory: demand
+hospitals:
+  - type: way
+    id: "598030834"
+    name: Manipal Hospitals Whitefield
+  - type: way
+    id: "1511814372"
+    name: Aster Whitefield Hospital
+  - type: way
+    id: "1072674743"
+    name: Aster Women and Children Hospital
+  - type: node
+    id: "3268435578"
+    name: Cloud Nine Hospital
+  - type: relation
+    id: "4497967"
+    name: Vydehi Institute
+  - type: way
+    id: "124782791"
+    name: Sri Sathya Sai Institute
+  - type: node
+    id: "1365797756"
+    name: Brookefield Hospital
+  - type: way
+    id: "346449367"
+    name: Amrik Hospital
+  - type: way
+    id: "674106057"
+    name: Svastha Hospital
+grouping_distance_m: 80
+neighbour_distance_m: 3000
+corridor_demand_rate_factor: 0.1
+demand_rates:
+  offpeak:
+    car: 600
+    motorcycle: 400
+    bus: 50
+    auto: 150
+  peak:
+    car: 1000
+    motorcycle: 600
+    bus: 100
+    auto: 200
+  congested:
+    car: 1300
+    motorcycle: 700
+    bus: 100
+    auto: 300
+ambulance_departure_window:
+  base_seconds: 900
+  offset_min_seconds: 0
+  offset_max_seconds: 120
+netconvert_options:
+  - --geometry.remove
+  - --ramps.guess
+  - --junctions.join
+  - --tls.guess-signals
+  - --tls.discard-simple
+  - --tls.join
+  - --output.original-names
+  - --output.street-names
+  - --tls.default-type
+  - actuated

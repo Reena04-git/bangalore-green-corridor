@@ -29,11 +29,13 @@ def load_traci() -> Any:
 class SUMOSimulation:
     """Owns the TraCI connection and exposes operations needed by a run."""
 
-    def __init__(self, command: list[str], label: str) -> None:
+    def __init__(
+        self, command: list[str], label: str, port: int | None = None
+    ) -> None:
         traci = load_traci()
         traci.start(
             command,
-            port=None,
+            port=port,
             label=label,
             numRetries=120,
             stdout=subprocess.DEVNULL,

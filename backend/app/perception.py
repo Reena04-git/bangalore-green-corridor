@@ -162,6 +162,26 @@ class SUMOSensor:
             ambulance_position=self.ambulance_position(),
         )
 
+    def agent_queue_lengths(self) -> dict[str, int]:
+        """Return queued vehicles across every agent's incoming approaches."""
+        queue_lengths: dict[str, int] = {}
+        for agent_id, agent in self._agents.items():
+            edge_ids = {
+                edge_id
+                for edges in agent["incoming_approaches"].values()
+                for edge_id in edges
+            }
+            lane_ids = {
+                lane_id
+                for edge_id in edge_ids
+                for lane_id in self._edge_lanes.get(edge_id, ())
+            }
+            queue_lengths[agent_id] = sum(
+                int(self._traci.lane.getLastStepHaltingNumber(lane_id))
+                for lane_id in lane_ids
+            )
+        return queue_lengths
+
     def ambulance_position(self) -> dict[str, object] | None:
         """Return ambulance lane position and geographic coordinates if present."""
         if self._ambulance_id not in self._traci.vehicle.getIDList():
@@ -340,7 +360,7 @@ class SUMOSensor:
         if distance <= 5.0 and record["stop_line_arrival_time_s"] is None:
             record["stop_line_arrival_time_s"] = now
             record["signal_state_on_stop_line_arrival"] = state
-        if self._traci.vehicle.getSpeed(self._ambulance_id) <= 0.1:
+        if self._traci.vehicle.getSpeed(self._ambulance_id) < 0.1:
             record["stopped_wait_on_approach_s"] = (
                 float(record["stopped_wait_on_approach_s"]) + 1.0
             )

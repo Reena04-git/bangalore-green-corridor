@@ -15,6 +15,7 @@ from backend.app.perception import SUMOSensor
 from backend.app.sumo_simulation import SUMOSimulation
 from backend.src import config
 from backend.src.demand_generator import generate_demand_file
+from backend.experiments.metrics import compute_run_metrics
 
 
 def _read_tripinfo(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
@@ -26,7 +27,7 @@ def _read_tripinfo(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any] | N
             "id": item.get("id", ""),
             "vehicle_type": item.get("vType", ""),
             "depart": float(item.get("depart", "0")),
-            "arrival": float(item.get("arrival", "0")),
+            "arrival": float(item.get("arrival", "-1")),
             "depart_delay": float(item.get("departDelay", "0")),
             "duration": float(item.get("duration", "0")),
             "time_loss": float(item.get("timeLoss", "0")),
@@ -99,6 +100,7 @@ def run_simulation(
     max_steps: int = config.TOTAL_DURATION_SECONDS,
     record_replay: bool = False,
     ambulance_departure_seconds: float | None = None,
+    traci_port: int | None = None,
 ) -> dict[str, Any]:
     """Run one seeded simulation and return reproducible performance metrics."""
     if scenario not in config.SCENARIOS:
@@ -123,6 +125,8 @@ def run_simulation(
         )
     if max_steps <= 0:
         raise ValueError("max_steps must be positive")
+    if traci_port is not None and not 1 <= traci_port <= 65535:
+        raise ValueError("traci_port must be between 1 and 65535")
     binary = shutil.which("sumo")
     if binary is None:
         raise FileNotFoundError("SUMO binary 'sumo' was not found on PATH")
@@ -188,11 +192,12 @@ def run_simulation(
     ambulance_stops = 0
     previous_ambulance_speed: float | None = None
     replay_observations = 0
+    queue_samples: list[dict[str, int]] = []
     label = f"whitefield_{run_id}"
     simulation: SUMOSimulation | None = None
 
     try:
-        simulation = SUMOSimulation(command, label)
+        simulation = SUMOSimulation(command, label, port=traci_port)
         sensor: SensorInterface = SUMOSensor(
             simulation.connection,
             config.AGENTS_FILE,
@@ -245,6 +250,8 @@ def run_simulation(
             ):
                 simulation.simulation_step()
                 now = simulation.time
+                if round(now) % 10 == 0:
+                    queue_samples.append(sensor.agent_queue_lengths())
                 inserted_ids.update(simulation.departed_ids())
                 completed_ids.update(simulation.arrived_ids())
                 if (
@@ -306,8 +313,8 @@ def run_simulation(
                     )
                     if (
                         previous_ambulance_speed is not None
-                        and previous_ambulance_speed > 0.1
-                        and speed <= 0.1
+                        and previous_ambulance_speed >= 0.1
+                        and speed < 0.1
                     ):
                         ambulance_stops += 1
                     previous_ambulance_speed = speed
@@ -348,6 +355,21 @@ def run_simulation(
         if actual_ambulance_departure is not None
         and demand.ambulance_departure_s is not None
         else None
+    )
+    agent_ids = [
+        agent["agent_id"]
+        for agent in json.loads(config.AGENTS_FILE.read_text(encoding="utf-8"))[
+            "agents"
+        ]
+    ]
+    run_metrics = compute_run_metrics(
+        trips=trips,
+        queue_samples=queue_samples,
+        ambulance_entries=entry_events,
+        teleported_vehicle_ids=teleported_ids,
+        agent_ids=agent_ids,
+        ambulance_id=config.AMBULANCE_VEHICLE_ID,
+        ambulance_stops=ambulance_stops,
     )
     result: dict[str, Any] = {
         "run_id": run_id,
@@ -447,6 +469,7 @@ def run_simulation(
             else None
         ),
         "replay_observations": replay_observations,
+        **run_metrics,
     }
     summary_path = run_dir / "summary.json"
     summary_path.write_text(
@@ -472,6 +495,7 @@ def main() -> None:
     parser.add_argument("--max-steps", type=int, default=config.TOTAL_DURATION_SECONDS)
     parser.add_argument("--record-replay", action="store_true")
     parser.add_argument("--ambulance-departure", type=float)
+    parser.add_argument("--traci-port", type=int)
     args = parser.parse_args()
     result = run_simulation(
         scenario=args.scenario,
@@ -482,6 +506,7 @@ def main() -> None:
         max_steps=args.max_steps,
         record_replay=args.record_replay,
         ambulance_departure_seconds=args.ambulance_departure,
+        traci_port=args.traci_port,
     )
     print(json.dumps(result, indent=2, sort_keys=True))
 
