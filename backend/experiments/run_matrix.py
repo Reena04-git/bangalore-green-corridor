@@ -49,9 +49,14 @@ CSV_FIELDS = (
     "ambulance_waiting_time_s",
     "ambulance_red_entries",
     "ambulance_wait_by_agent_s",
+    "adaptive_agent_stats",
     "error",
 )
-JSON_FIELDS = {"queue_length_by_agent", "ambulance_wait_by_agent_s"}
+JSON_FIELDS = {
+    "queue_length_by_agent",
+    "ambulance_wait_by_agent_s",
+    "adaptive_agent_stats",
+}
 INTEGER_FIELDS = {
     "seed",
     "route_id",
@@ -187,7 +192,11 @@ def _persist_runs(
         suffix=".csv.tmp",
         delete=False,
     ) as temporary_csv:
-        writer = csv.DictWriter(temporary_csv, fieldnames=CSV_FIELDS)
+        writer = csv.DictWriter(
+            temporary_csv,
+            fieldnames=CSV_FIELDS,
+            lineterminator="\n",
+        )
         writer.writeheader()
         for row in ordered:
             writer.writerow(
@@ -302,6 +311,7 @@ def run_matrix(args: argparse.Namespace) -> None:
             controller,
         )
         not in records
+        or args.rerun
         or records[(scenario, seed, route_id, controller)].get("status")
         != "success"
     ]
@@ -382,6 +392,11 @@ def main() -> None:
     parser.add_argument("--controllers", nargs="+")
     parser.add_argument("--routes", nargs="+", type=int)
     parser.add_argument("--workers", type=int)
+    parser.add_argument(
+        "--rerun",
+        action="store_true",
+        help="Rerun selected entries even when successful results already exist",
+    )
     args = parser.parse_args()
     if args.workers is not None and args.workers < 1:
         parser.error("--workers must be at least one")

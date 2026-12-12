@@ -20,3 +20,6 @@ class SUMOSignalController(SignalControllerInterface):
     def remaining_phase_duration(self, tls_id: str) -> float:
         return float(self._traci.trafficlight.getNextSwitch(tls_id) -
                      self._traci.simulation.getTime())
+
+    def set_phase_duration(self, tls_id: str, duration_s: float) -> None:
+        self._traci.trafficlight.setPhaseDuration(tls_id, duration_s)

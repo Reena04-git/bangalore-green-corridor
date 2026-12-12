@@ -7,7 +7,12 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from .interfaces import AgentPerception
+from .interfaces import (
+    AgentPerception,
+    SignalMovement,
+    SignalPhase,
+    TLSSignalObservation,
+)
 
 
 class SUMOSensor:
@@ -35,6 +40,9 @@ class SUMOSensor:
             for agent in payload["agents"]
             for tls_id in agent["tls_ids"]
         }
+        self._tls_phases = self._map_tls_phases()
+        self._tls_movements = self._map_tls_movements()
+        self._lane_capacities = self._map_lane_capacities()
         self._edge_lanes = self._map_edge_lanes()
         self._via_lane_signals = self._map_via_lane_signals()
         self._incoming_lane_signals = self._map_incoming_lane_signals()
@@ -46,6 +54,105 @@ class SUMOSensor:
             tuple[str, str], dict[str, object]
         ] = {}
         self._last_entry_events: list[dict[str, object]] = []
+
+    def _map_tls_phases(self) -> dict[str, tuple[SignalPhase, ...]]:
+        phases_by_tls: dict[str, tuple[SignalPhase, ...]] = {}
+        for tls_id in self._tls_to_edges:
+            program_id = self._traci.trafficlight.getProgram(tls_id)
+            logic = next(
+                (
+                    item
+                    for item in self._traci.trafficlight.getAllProgramLogics(
+                        tls_id
+                    )
+                    if item.programID == program_id
+                ),
+                None,
+            )
+            if logic is None:
+                raise RuntimeError(
+                    f"Active traffic-light program not found for TLS {tls_id}"
+                )
+            phases_by_tls[tls_id] = tuple(
+                SignalPhase(index, str(phase.state), float(phase.duration))
+                for index, phase in enumerate(logic.phases)
+            )
+        return phases_by_tls
+
+    def _map_tls_movements(self) -> dict[str, tuple[SignalMovement, ...]]:
+        movements_by_tls: dict[str, tuple[SignalMovement, ...]] = {}
+        for tls_id in self._tls_to_edges:
+            movements = []
+            for link_index, connections in enumerate(
+                self._traci.trafficlight.getControlledLinks(tls_id)
+            ):
+                for from_lane, to_lane, _via_lane in connections:
+                    if from_lane and to_lane:
+                        movements.append(
+                            SignalMovement(
+                                link_index,
+                                str(from_lane),
+                                str(to_lane),
+                            )
+                        )
+            movements_by_tls[tls_id] = tuple(movements)
+        return movements_by_tls
+
+    def _map_lane_capacities(self) -> dict[str, float]:
+        """Estimate lane storage in vehicles from loaded vehicle footprints."""
+        vehicle_types = self._traci.vehicletype.getIDList()
+        vehicle_spaces = [
+            float(self._traci.vehicletype.getLength(vehicle_type))
+            + float(self._traci.vehicletype.getMinGap(vehicle_type))
+            for vehicle_type in vehicle_types
+        ]
+        if not vehicle_spaces or any(space <= 0 for space in vehicle_spaces):
+            raise RuntimeError(
+                "Cannot calculate lane capacities without valid SUMO vehicle "
+                "lengths and minimum gaps"
+            )
+        average_vehicle_space = sum(vehicle_spaces) / len(vehicle_spaces)
+        lane_ids = {
+            lane_id
+            for movements in self._tls_movements.values()
+            for movement in movements
+            for lane_id in (movement.incoming_lane, movement.outgoing_lane)
+        }
+        return {
+            lane_id: float(self._traci.lane.getLength(lane_id))
+            / average_vehicle_space
+            for lane_id in lane_ids
+        }
+
+    def tls_signal_observation(self, tls_id: str) -> TLSSignalObservation:
+        """Return program phases, movement queues, and lane storage capacity."""
+        movement_lanes = {
+            lane_id
+            for movement in self._tls_movements[tls_id]
+            for lane_id in (movement.incoming_lane, movement.outgoing_lane)
+        }
+        return TLSSignalObservation(
+            phase_index=int(self._traci.trafficlight.getPhase(tls_id)),
+            phase_remaining_s=max(
+                0.0,
+                float(
+                    self._traci.trafficlight.getNextSwitch(tls_id)
+                    - self._traci.simulation.getTime()
+                ),
+            ),
+            phases=self._tls_phases[tls_id],
+            movements=self._tls_movements[tls_id],
+            lane_halting_counts={
+                lane_id: int(
+                    self._traci.lane.getLastStepHaltingNumber(lane_id)
+                )
+                for lane_id in movement_lanes
+            },
+            lane_capacities={
+                lane_id: self._lane_capacities[lane_id]
+                for lane_id in movement_lanes
+            },
+        )
 
     def _map_edge_lanes(self) -> dict[str, tuple[str, ...]]:
         lanes_by_edge: dict[str, list[str]] = defaultdict(list)

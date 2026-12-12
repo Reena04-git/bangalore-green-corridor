@@ -54,6 +54,26 @@ def test_same_seed_reproduces_offpeak_output():
 
 
 @pytest.mark.slow
+def test_same_seed_reproduces_adaptive_output():
+    first = run_simulation(
+        scenario="offpeak",
+        seed=1,
+        controller="adaptive",
+        ambulance=False,
+        max_steps=1500,
+    )
+    second = run_simulation(
+        scenario="offpeak",
+        seed=1,
+        controller="adaptive",
+        ambulance=False,
+        max_steps=1500,
+    )
+
+    assert first == second
+
+
+@pytest.mark.slow
 def test_ambulance_junction_entries_are_not_on_red():
     result = run_simulation(
         scenario="offpeak",

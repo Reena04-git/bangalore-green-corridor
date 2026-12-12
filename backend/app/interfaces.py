@@ -20,11 +20,44 @@ class AgentPerception:
     ambulance_position: dict[str, object] | None
 
 
+@dataclass(frozen=True)
+class SignalPhase:
+    """One phase in the active SUMO traffic-light program."""
+
+    index: int
+    state: str
+    duration_s: float
+
+
+@dataclass(frozen=True)
+class SignalMovement:
+    """A controlled movement linking one incoming and outgoing lane."""
+
+    link_index: int
+    incoming_lane: str
+    outgoing_lane: str
+
+
+@dataclass(frozen=True)
+class TLSSignalObservation:
+    """Signal program and lane queues for one traffic light."""
+
+    phase_index: int
+    phase_remaining_s: float
+    phases: tuple[SignalPhase, ...]
+    movements: tuple[SignalMovement, ...]
+    lane_halting_counts: dict[str, int]
+    lane_capacities: dict[str, float]
+
+
 class SensorInterface(Protocol):
     """Read-only network sensor interface."""
 
     def approaching_vehicle_count(self, tls_id: str) -> int:
         """Return the number of vehicles approaching a traffic light."""
+
+    def tls_signal_observation(self, tls_id: str) -> TLSSignalObservation:
+        """Return the active program, controlled movements, and lane queues."""
 
     def agent_perception(self, agent_id: str) -> AgentPerception:
         """Return a queue, waiting-time, signal and ambulance snapshot."""
@@ -59,3 +92,7 @@ class SignalControllerInterface(ABC):
     @abstractmethod
     def remaining_phase_duration(self, tls_id: str) -> float:
         """Return the remaining phase duration in seconds."""
+
+    @abstractmethod
+    def set_phase_duration(self, tls_id: str, duration_s: float) -> None:
+        """Set the remaining duration of the current phase in seconds."""

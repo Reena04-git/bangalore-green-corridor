@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-AGENTS_FILE = ROOT / "backend" / "network" / "whitefield" / "agents.json"
+AGENTS_FILE = ROOT / "areas" / "whitefield" / "agents.json"
 
 
 def test_agents_have_multiple_tls_interface_shape():

@@ -261,3 +261,6 @@ def current_area() -> AreaConfig:
     if AREA_CONFIG is None:
         return configure_area()
     return AREA_CONFIG
+
+
+current_area()

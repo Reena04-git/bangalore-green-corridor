@@ -2,9 +2,14 @@ controllers:
   - name: fixed
     enabled: true
   - name: adaptive
-    enabled: false
+    enabled: true
   - name: full
     enabled: false
+adaptive:
+  min_green_s: 10
+  max_green_s: 45
+  decision_interval_s: 5
+  pressure_normalization: incoming_lane_capacity
 scenarios:
   - offpeak
   - peak

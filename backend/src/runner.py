@@ -4,18 +4,51 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import math
 import shutil
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
+import yaml
+
+from backend.app.agent import JunctionAgent
 from backend.app.interfaces import SensorInterface
 from backend.app.perception import SUMOSensor
+from backend.app.sumo_signal_controller import SUMOSignalController
 from backend.app.sumo_simulation import SUMOSimulation
 from backend.src import config
 from backend.src.demand_generator import generate_demand_file
 from backend.experiments.metrics import compute_run_metrics
+
+
+ADAPTIVE_CONFIG_FILE = (
+    config.REPO_ROOT / "backend" / "experiments" / "config.yaml"
+)
+
+
+def _adaptive_settings() -> dict[str, Any]:
+    """Load adaptive controller settings from the experiment configuration."""
+    payload = yaml.safe_load(ADAPTIVE_CONFIG_FILE.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict) or not isinstance(payload.get("adaptive"), dict):
+        raise ValueError(
+            f"Missing adaptive settings in experiment config: "
+            f"{ADAPTIVE_CONFIG_FILE}"
+        )
+    settings = payload["adaptive"]
+    required = {
+        "min_green_s",
+        "max_green_s",
+        "decision_interval_s",
+        "pressure_normalization",
+    }
+    missing = required - settings.keys()
+    if missing:
+        raise ValueError(
+            f"Missing adaptive settings: {', '.join(sorted(missing))}"
+        )
+    return settings
 
 
 def _read_tripinfo(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
@@ -105,9 +138,9 @@ def run_simulation(
     """Run one seeded simulation and return reproducible performance metrics."""
     if scenario not in config.SCENARIOS:
         raise ValueError(f"Unknown scenario: {scenario}")
-    if controller not in {"fixed", "signals_off"}:
+    if controller not in {"fixed", "adaptive", "signals_off"}:
         raise ValueError(
-            "controller must be 'fixed' or 'signals_off'."
+            "controller must be 'fixed', 'adaptive', or 'signals_off'."
         )
     if controller == "signals_off" and ambulance:
         raise ValueError(
@@ -203,6 +236,23 @@ def run_simulation(
             config.AGENTS_FILE,
             config.AMBULANCE_VEHICLE_ID,
         )
+        adaptive_settings = (
+            _adaptive_settings() if controller == "adaptive" else None
+        )
+        adaptive_agents: list[JunctionAgent] = []
+        if adaptive_settings is not None:
+            signal_controller = SUMOSignalController(simulation.connection)
+            agent_configurations = json.loads(
+                config.AGENTS_FILE.read_text(encoding="utf-8")
+            )["agents"]
+            adaptive_agents = [
+                JunctionAgent.from_config(
+                    agent_configuration,
+                    sensor,
+                    signal_controller,
+                )
+                for agent_configuration in agent_configurations
+            ]
         with event_log_path.open("w", encoding="utf-8") as event_log:
             event_log.write(
                 json.dumps(
@@ -215,8 +265,13 @@ def run_simulation(
                         "ambulance": ambulance,
                         "route_id": route_id if ambulance else None,
                         "traffic_lights": (
-                            "off" if controller == "signals_off" else "static"
+                            "off"
+                            if controller == "signals_off"
+                            else "adaptive"
+                            if controller == "adaptive"
+                            else "static"
                         ),
+                        "adaptive_settings": adaptive_settings,
                         "warmup_s": config.WARMUP_SECONDS,
                         "demand_start_s": config.DEMAND_START_SECONDS,
                         "demand_end_s": config.DEMAND_END_SECONDS,
@@ -244,10 +299,45 @@ def run_simulation(
                 )
                 + "\n"
             )
+            for agent in adaptive_agents:
+                tls_ids = list(agent.tls_ids)
+                logging.getLogger(__name__).info(
+                    "Adaptive agent %s controls TLS IDs %s",
+                    agent.agent_id,
+                    tls_ids,
+                )
+                event_log.write(
+                    json.dumps(
+                        {
+                            "event": "adaptive_agent_initialized",
+                            "agent_id": agent.agent_id,
+                            "tls_ids": tls_ids,
+                        },
+                        sort_keys=True,
+                    )
+                    + "\n"
+                )
             while (
                 simulation.time < max_steps * config.SIMULATION_STEP_SECONDS
                 and simulation.min_expected_number > 0
             ):
+                if adaptive_settings is not None:
+                    for agent in adaptive_agents:
+                        adaptive_events = agent.update_adaptive(
+                            simulation.time,
+                            min_green_s=float(adaptive_settings["min_green_s"]),
+                            max_green_s=float(adaptive_settings["max_green_s"]),
+                            decision_interval_s=float(
+                                adaptive_settings["decision_interval_s"]
+                            ),
+                            pressure_normalization=str(
+                                adaptive_settings["pressure_normalization"]
+                            ),
+                        )
+                        for event in adaptive_events:
+                            event_log.write(
+                                json.dumps(event, sort_keys=True) + "\n"
+                            )
                 simulation.simulation_step()
                 now = simulation.time
                 if round(now) % 10 == 0:
@@ -371,11 +461,17 @@ def run_simulation(
         ambulance_id=config.AMBULANCE_VEHICLE_ID,
         ambulance_stops=ambulance_stops,
     )
+    adaptive_agent_stats = [
+        agent.adaptive_statistics() for agent in adaptive_agents
+    ]
     result: dict[str, Any] = {
         "run_id": run_id,
         "scenario": scenario,
         "seed": seed,
         "controller": controller,
+        "adaptive_agent_stats": (
+            adaptive_agent_stats if controller == "adaptive" else None
+        ),
         "route_id": route_id if ambulance else None,
         "ambulance": ambulance,
         "vehicles_planned": demand.planned_vehicle_count,
@@ -484,7 +580,9 @@ def main() -> None:
     parser.add_argument("--scenario", choices=sorted(config.SCENARIOS), required=True)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument(
-        "--controller", choices=["fixed", "signals_off"], default="fixed"
+        "--controller",
+        choices=["fixed", "adaptive", "signals_off"],
+        default="fixed",
     )
     parser.add_argument("--route-id", type=int, default=1)
     parser.add_argument(
