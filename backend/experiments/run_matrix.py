@@ -49,12 +49,20 @@ CSV_FIELDS = (
     "ambulance_waiting_time_s",
     "ambulance_red_entries",
     "ambulance_wait_by_agent_s",
+    "preempted_junction_count",
+    "mean_hold_time_s_by_agent",
+    "mean_recovery_time_s",
+    "messages_sent",
+    "messages_dropped",
+    "mode_state_by_agent",
     "adaptive_agent_stats",
     "error",
 )
 JSON_FIELDS = {
     "queue_length_by_agent",
     "ambulance_wait_by_agent_s",
+    "mean_hold_time_s_by_agent",
+    "mode_state_by_agent",
     "adaptive_agent_stats",
 }
 INTEGER_FIELDS = {
@@ -65,6 +73,9 @@ INTEGER_FIELDS = {
     "civilian_teleports",
     "ambulance_stops",
     "ambulance_red_entries",
+    "preempted_junction_count",
+    "messages_sent",
+    "messages_dropped",
 }
 FLOAT_FIELDS = {
     "runtime_seconds",
@@ -73,6 +84,7 @@ FLOAT_FIELDS = {
     "civilian_mean_waiting_time_s",
     "ambulance_travel_time_s",
     "ambulance_waiting_time_s",
+    "mean_recovery_time_s",
 }
 _PORT_QUEUE: Any = None
 

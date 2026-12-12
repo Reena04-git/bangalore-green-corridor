@@ -74,6 +74,9 @@ class SensorInterface(Protocol):
     def ambulance_position(self) -> dict[str, object] | None:
         """Return the ambulance's current position in geographic coordinates."""
 
+    def ambulance_route_state(self) -> dict[str, object] | None:
+        """Return the ambulance's current route edge, lane position and speed."""
+
     def replay_snapshot(self) -> dict[str, object]:
         """Return a timestamped observation for optional replay recording."""
 

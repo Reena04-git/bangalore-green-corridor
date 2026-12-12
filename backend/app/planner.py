@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Mapping, Sequence
 
 
@@ -44,6 +44,7 @@ class ETAPrediction:
     eta_s: dict[str, float]
     status: str
     reason: str | None = None
+    distance_m: dict[str, float] = field(default_factory=dict)
 
 
 class ETAPredictor:
@@ -52,6 +53,8 @@ class ETAPredictor:
     def __init__(self, config: PlannerConfig | None = None) -> None:
         self.config = config or PlannerConfig()
         self._previous_eta: dict[str, dict[str, float]] = {}
+        self._previous_target: dict[str, dict[str, str]] = {}
+        self._previous_time: dict[str, float] = {}
 
     def predict(
         self,
@@ -63,11 +66,16 @@ class ETAPredictor:
         route_edges: Sequence[str],
         edge_lengths_m: Mapping[str, float],
         speed_limits_mps: Mapping[str, float],
-        controlled_junction_edges: Mapping[str, str],
+        controlled_junction_edges: Mapping[str, str | Sequence[str]],
+        now_s: float | None = None,
     ) -> ETAPrediction:
         """Estimate ETAs; return status ``replan`` on route/large-ETA deviation."""
         if not amb_id:
             raise ValueError("amb_id must be non-empty")
+        if now_s is not None and (
+            not math.isfinite(now_s) or now_s < 0
+        ):
+            raise ValueError("now_s must be finite and non-negative")
         if (
             not math.isfinite(lane_position_m)
             or not math.isfinite(current_speed_mps)
@@ -101,14 +109,26 @@ class ETAPredictor:
             raise ValueError("lane_position_m cannot exceed the current edge length")
 
         etas: dict[str, float] = {}
-        for agent_id, approach_edge in controlled_junction_edges.items():
-            if approach_edge not in route_edges:
+        distances: dict[str, float] = {}
+        selected_targets: dict[str, str] = {}
+        for agent_id, approach_edges in controlled_junction_edges.items():
+            targets = (
+                [approach_edges]
+                if isinstance(approach_edges, str)
+                else list(approach_edges)
+            )
+            target_indices = [
+                route_edges.index(edge)
+                for edge in targets
+                if edge in route_edges and route_edges.index(edge) >= current_index
+            ]
+            if not target_indices:
                 continue
-            target_index = route_edges.index(approach_edge)
-            if target_index < current_index:
-                continue
+            target_index = min(target_indices)
+            selected_targets[agent_id] = route_edges[target_index]
 
             total_time_s = 0.0
+            total_distance_m = 0.0
             for index in range(current_index, target_index + 1):
                 edge = route_edges[index]
                 distance = (
@@ -120,16 +140,29 @@ class ETAPredictor:
                     max(current_speed_mps, self.config.minimum_speed_mps),
                     speed_limits_mps[edge],
                 )
+                total_distance_m += distance
                 total_time_s += distance / effective_speed
             etas[agent_id] = total_time_s
+            distances[agent_id] = total_distance_m
 
         previous = self._previous_eta.get(amb_id, {})
+        previous_targets = self._previous_target.get(amb_id, {})
+        elapsed_s = (
+            max(0.0, now_s - self._previous_time[amb_id])
+            if now_s is not None and amb_id in self._previous_time
+            else 0.0
+        )
         self._previous_eta[amb_id] = etas.copy()
+        self._previous_target[amb_id] = selected_targets.copy()
+        if now_s is not None:
+            self._previous_time[amb_id] = now_s
         changed_agents = [
             agent_id
             for agent_id, eta in etas.items()
             if agent_id in previous
-            and abs(eta - previous[agent_id]) > self.config.replan_delta_s
+            and previous_targets.get(agent_id) == selected_targets.get(agent_id)
+            and abs(eta - max(0.0, previous[agent_id] - elapsed_s))
+            > self.config.replan_delta_s
         ]
         if changed_agents:
             return ETAPrediction(
@@ -137,8 +170,9 @@ class ETAPredictor:
                 "replan",
                 f"ETA changed by more than {self.config.replan_delta_s:g} s "
                 f"for {', '.join(sorted(changed_agents))}",
+                distances,
             )
-        return ETAPrediction(etas, "ok")
+        return ETAPrediction(etas, "ok", distance_m=distances)
 
     def lead_time_s(
         self,

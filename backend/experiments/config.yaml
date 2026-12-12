@@ -4,7 +4,17 @@ controllers:
   - name: adaptive
     enabled: true
   - name: full
-    enabled: false
+    enabled: true
+  - name: full_no_coordination
+    enabled: true
+  - name: full_no_advance
+    enabled: true
+  - name: full_no_recovery
+    enabled: true
+  - name: full_loss30
+    enabled: true
+  - name: full_loss100
+    enabled: true
 adaptive:
   min_green_s: 10
   max_green_s: 45

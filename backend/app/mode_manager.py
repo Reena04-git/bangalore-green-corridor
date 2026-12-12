@@ -184,6 +184,7 @@ class ModeManager:
         now_s: float,
         held_approach_queue: int,
         ambulance_passed_stop_line: bool = False,
+        held_duration_s: float | None = None,
     ) -> AgentMode:
         """Advance pass, timeout, max-hold, recovery, and queued-alert conditions."""
         self._check_agent_and_time(agent_id, now_s)
@@ -193,6 +194,10 @@ class ModeManager:
             or held_approach_queue < 0
         ):
             raise ValueError("held_approach_queue must be a non-negative integer")
+        if held_duration_s is not None and (
+            not math.isfinite(held_duration_s) or held_duration_s < 0
+        ):
+            raise ValueError("held_duration_s must be finite and non-negative")
 
         if self._modes[agent_id] == self.EMERGENCY:
             amb_id = self._active[agent_id]
@@ -200,15 +205,28 @@ class ModeManager:
             alert = self._alerts[agent_id][amb_id]
             if ambulance_passed_stop_line and alert.passed_at_s is None:
                 alert.passed_at_s = now_s
-            if (
-                alert.passed_at_s is not None
-                and now_s - alert.passed_at_s
-                >= self.config.passed_stop_line_clearance_s
+            if alert.passed_at_s is not None:
+                if (
+                    now_s - alert.passed_at_s
+                    >= self.config.passed_stop_line_clearance_s
+                ):
+                    self._leave_emergency(
+                        agent_id,
+                        now_s,
+                        "ambulance_passed_stop_line",
+                    )
+            elif (
+                (
+                    held_duration_s
+                    if held_duration_s is not None
+                    else now_s - alert.active_since_s
+                )
+                >= self.config.max_hold_s
             ):
-                self._leave_emergency(agent_id, now_s, "ambulance_passed_stop_line")
-            elif now_s - alert.active_since_s >= self.config.max_hold_s:
                 self._leave_emergency(agent_id, now_s, "max_hold")
-            elif now_s >= alert.expected_arrival_s + self.config.timeout_after_eta_s:
+            elif (
+                now_s >= alert.expected_arrival_s + self.config.timeout_after_eta_s
+            ):
                 self._leave_emergency(agent_id, now_s, "arrival_timeout")
 
         if self._modes[agent_id] == self.RECOVERY:

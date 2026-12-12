@@ -14,6 +14,7 @@ from typing import Any
 import yaml
 
 from backend.app.agent import JunctionAgent
+from backend.app.full_controller import FullEmergencyController
 from backend.app.interfaces import SensorInterface
 from backend.app.perception import SUMOSensor
 from backend.app.sumo_signal_controller import SUMOSignalController
@@ -26,6 +27,14 @@ from backend.experiments.metrics import compute_run_metrics
 ADAPTIVE_CONFIG_FILE = (
     config.REPO_ROOT / "backend" / "experiments" / "config.yaml"
 )
+FULL_CONTROLLERS = {
+    "full",
+    "full_no_coordination",
+    "full_no_advance",
+    "full_no_recovery",
+    "full_loss30",
+    "full_loss100",
+}
 
 
 def _adaptive_settings() -> dict[str, Any]:
@@ -138,9 +147,9 @@ def run_simulation(
     """Run one seeded simulation and return reproducible performance metrics."""
     if scenario not in config.SCENARIOS:
         raise ValueError(f"Unknown scenario: {scenario}")
-    if controller not in {"fixed", "adaptive", "signals_off"}:
+    if controller not in {"fixed", "adaptive", "signals_off"} | FULL_CONTROLLERS:
         raise ValueError(
-            "controller must be 'fixed', 'adaptive', or 'signals_off'."
+            "controller must be fixed, adaptive, signals_off, or a full variant."
         )
     if controller == "signals_off" and ambulance:
         raise ValueError(
@@ -240,8 +249,15 @@ def run_simulation(
             _adaptive_settings() if controller == "adaptive" else None
         )
         adaptive_agents: list[JunctionAgent] = []
+        full_controller: FullEmergencyController | None = None
+        signal_controller = (
+            SUMOSignalController(simulation.connection)
+            if adaptive_settings is not None
+            or controller in FULL_CONTROLLERS and ambulance
+            else None
+        )
         if adaptive_settings is not None:
-            signal_controller = SUMOSignalController(simulation.connection)
+            assert signal_controller is not None
             agent_configurations = json.loads(
                 config.AGENTS_FILE.read_text(encoding="utf-8")
             )["agents"]
@@ -253,6 +269,23 @@ def run_simulation(
                 )
                 for agent_configuration in agent_configurations
             ]
+        if controller in FULL_CONTROLLERS and ambulance:
+            route_payload = json.loads(
+                config.AMBULANCE_ROUTES_FILE.read_text(encoding="utf-8")
+            )["routes"]
+            if not 1 <= route_id <= len(route_payload):
+                raise ValueError(f"Unknown ambulance route ID: {route_id}")
+            assert signal_controller is not None
+            full_controller = FullEmergencyController(
+                variant=controller,
+                seed=seed,
+                ambulance_id=config.AMBULANCE_VEHICLE_ID,
+                route_edges=tuple(route_payload[route_id - 1]["route_edges"]),
+                network_file=config.NETWORK_FILE,
+                agents_file=config.AGENTS_FILE,
+                sensor=sensor,
+                signal_controller=signal_controller,
+            )
         with event_log_path.open("w", encoding="utf-8") as event_log:
             event_log.write(
                 json.dumps(
@@ -269,6 +302,8 @@ def run_simulation(
                             if controller == "signals_off"
                             else "adaptive"
                             if controller == "adaptive"
+                            else "emergency"
+                            if controller in FULL_CONTROLLERS and ambulance
                             else "static"
                         ),
                         "adaptive_settings": adaptive_settings,
@@ -343,7 +378,8 @@ def run_simulation(
                 if round(now) % 10 == 0:
                     queue_samples.append(sensor.agent_queue_lengths())
                 inserted_ids.update(simulation.departed_ids())
-                completed_ids.update(simulation.arrived_ids())
+                arrived_this_step = simulation.arrived_ids()
+                completed_ids.update(arrived_this_step)
                 if (
                     ambulance
                     and config.AMBULANCE_VEHICLE_ID in simulation.departed_ids()
@@ -393,6 +429,16 @@ def run_simulation(
                     event_log.write(
                         json.dumps(lane_transition, sort_keys=True) + "\n"
                     )
+
+                if full_controller is not None:
+                    for event in full_controller.update(
+                        now,
+                        sensor.ambulance_route_state(),
+                        ambulance_arrived=(
+                            config.AMBULANCE_VEHICLE_ID in arrived_this_step
+                        ),
+                    ):
+                        event_log.write(json.dumps(event, sort_keys=True) + "\n")
 
                 if (
                     ambulance
@@ -464,6 +510,18 @@ def run_simulation(
     adaptive_agent_stats = [
         agent.adaptive_statistics() for agent in adaptive_agents
     ]
+    emergency_metrics: dict[str, object] = (
+        full_controller.summary_metrics()
+        if full_controller is not None
+        else {
+            "preempted_junction_count": 0,
+            "mean_hold_time_s_by_agent": {},
+            "mean_recovery_time_s": 0.0,
+            "messages_sent": 0,
+            "messages_dropped": 0,
+            "mode_state_by_agent": {},
+        }
+    )
     result: dict[str, Any] = {
         "run_id": run_id,
         "scenario": scenario,
@@ -527,6 +585,7 @@ def run_simulation(
             bool(event["entered_on_red"]) for event in entry_events
         ),
         "ambulance_junction_timeline": entry_events,
+        **emergency_metrics,
         "time_to_teleport_s": config.TIME_TO_TELEPORT_SECONDS,
         "max_steps": max_steps,
         "base_demand_flow_rates_vehicles_per_hour": (
@@ -572,6 +631,23 @@ def run_simulation(
         json.dumps(result, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
+    if full_controller is not None and ambulance_trip is not None:
+        if result["ambulance_red_entries"] != 0:
+            raise RuntimeError(
+                "Emergency controller safety violation: ambulance entered "
+                f"{result['ambulance_red_entries']} junctions on red; see "
+                f"{event_log_path}"
+            )
+        non_normal_agents = {
+            agent_id: mode
+            for agent_id, mode in emergency_metrics["mode_state_by_agent"].items()
+            if mode != "NORMAL"
+        }
+        if non_normal_agents:
+            raise RuntimeError(
+                "Emergency controller did not recover all route agents: "
+                f"{non_normal_agents}"
+            )
     return result
 
 
@@ -581,7 +657,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument(
         "--controller",
-        choices=["fixed", "adaptive", "signals_off"],
+        choices=["fixed", "adaptive", "signals_off", *sorted(FULL_CONTROLLERS)],
         default="fixed",
     )
     parser.add_argument("--route-id", type=int, default=1)

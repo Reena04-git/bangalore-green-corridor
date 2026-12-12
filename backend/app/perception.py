@@ -306,6 +306,22 @@ class SUMOSensor:
             "lon": float(lon),
         }
 
+    def ambulance_route_state(self) -> dict[str, object] | None:
+        """Return route prediction inputs for the ambulance if it is present."""
+        if self._ambulance_id not in self._traci.vehicle.getIDList():
+            return None
+        return {
+            "edge_id": str(self._traci.vehicle.getRoadID(self._ambulance_id)),
+            "lane_id": str(self._traci.vehicle.getLaneID(self._ambulance_id)),
+            "lane_position_m": float(
+                self._traci.vehicle.getLanePosition(self._ambulance_id)
+            ),
+            "speed_mps": float(self._traci.vehicle.getSpeed(self._ambulance_id)),
+            "route_index": int(
+                self._traci.vehicle.getRouteIndex(self._ambulance_id)
+            ),
+        }
+
     def record_ambulance_junction_entries(
         self,
     ) -> list[dict[str, object]]:
