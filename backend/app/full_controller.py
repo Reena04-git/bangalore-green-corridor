@@ -7,6 +7,12 @@ import math
 from pathlib import Path
 from typing import Any, Mapping
 
+# If the ETA to the next crossing of the same TLS is at or below this value
+# when the ambulance finishes the current crossing, skip RECOVERY and stay
+# armed so the second green is prepared immediately with the same safe
+# clearance (yellow → all-red → target green).
+_REPEAT_CROSSING_ETA_THRESHOLD_S: float = 120.0
+
 from backend.app.interfaces import SensorInterface, SignalControllerInterface
 from backend.app.messaging import MessageBus, MessageBusConfig
 from backend.app.mode_manager import ModeManager, ModeManagerConfig
@@ -105,6 +111,11 @@ class FullEmergencyController:
         self._events: list[dict[str, object]] = []
         self._history: list[dict[str, object]] = []
         self._recovery_started_at: dict[str, float] = {}
+        # Maps agent_id → next RouteMovement on the same TLS when a
+        # repeated-crossing fast-arm is pending (recovery skipped).
+        self._repeat_crossing_pending: dict[str, RouteMovement] = {}
+        # Latest ETA per agent, updated each step by _update_repeat_crossing_eta.
+        self._last_eta_s: dict[str, float] = {}
         for tls_id, plan in self.context.plans_by_tls.items():
             self._record(
                 {
@@ -172,6 +183,7 @@ class FullEmergencyController:
             self._current_route_position = route_position
 
         if prediction is not None and prediction.eta_s:
+            self._last_eta_s.update(prediction.eta_s)
             self._dispatch_if_needed(now_s, prediction.eta_s, observations)
             if self._bus is not None:
                 self._receive_messages(
@@ -741,6 +753,28 @@ class FullEmergencyController:
     def _crossing_key(movement: RouteMovement) -> tuple[str, int]:
         return movement.agent_id, movement.route_index
 
+    def _next_same_tls_movement(
+        self,
+        agent_id: str,
+        current_movement: RouteMovement,
+    ) -> RouteMovement | None:
+        """Return the next movement for *agent_id* that reuses the same TLS.
+
+        Only returns a movement whose crossing key has not been exhausted.
+        Returns ``None`` if no such movement exists.
+        """
+        movements = self.context.movements_by_agent.get(agent_id, ())
+        return next(
+            (
+                m
+                for m in movements
+                if m.route_index > current_movement.route_index
+                and m.tls_id == current_movement.tls_id
+                and self._crossing_key(m) not in self._exhausted_crossings
+            ),
+            None,
+        )
+
     def _normalize_route_state(
         self,
         route_state: Mapping[str, object] | None,
@@ -794,33 +828,97 @@ class FullEmergencyController:
             self._manager_log_cursor += 1
             event = {"event": "mode_transition", **transition}
             self._record(event)
+            agent_id = str(transition["agent"])
+            now_s = float(transition["time"])
             if transition.get("reason") in {
                 "max_hold",
                 "arrival_timeout",
                 "cancel",
                 "release",
             }:
-                target = self._active_targets.get(str(transition["agent"]))
+                target = self._active_targets.get(agent_id)
                 if target is not None:
                     self._exhausted_crossings.add(self._crossing_key(target))
             if transition["to"] == ModeManager.RECOVERY:
-                self._recovery_started_at[str(transition["agent"])] = float(
-                    transition["time"]
-                )
+                self._recovery_started_at[agent_id] = now_s
+                # Check whether a same-TLS recrossing is within threshold.
+                # If so, skip RECOVERY: exhaust the current target, arm the
+                # next crossing, then immediately drive RECOVERY→NORMAL and
+                # queue a fresh alert so the manager re-enters EMERGENCY once
+                # the ETA falls within lead time.
+                current_target = self._active_targets.get(agent_id)
+                if current_target is not None:
+                    next_same = self._next_same_tls_movement(
+                        agent_id, current_target
+                    )
+                    eta_to_next = self._last_eta_s.get(agent_id, math.inf)
+                    if (
+                        next_same is not None
+                        and eta_to_next <= _REPEAT_CROSSING_ETA_THRESHOLD_S
+                    ):
+                        # Exhaust the crossing just finished.
+                        self._exhausted_crossings.add(
+                            self._crossing_key(current_target)
+                        )
+                        # Record the skipped-recovery event.
+                        self._record(
+                            {
+                                "event": "repeat_crossing_recovery_skipped",
+                                "time_s": now_s,
+                                "agent_id": agent_id,
+                                "tls_id": next_same.tls_id,
+                                "from_route_index": current_target.route_index,
+                                "to_route_index": next_same.route_index,
+                                "eta_to_next_s": round(eta_to_next, 3),
+                            }
+                        )
+                        # Drive the manager RECOVERY→NORMAL immediately (by
+                        # setting held_approach_queue=0, which satisfies the
+                        # recovery-complete condition).
+                        self._manager.update(
+                            agent_id,
+                            now_s,
+                            held_approach_queue=0,
+                        )
+                        # Queue a fresh alert for the next crossing so the
+                        # manager re-enters EMERGENCY once ETA ≤ lead_time.
+                        rearm_message = self._new_message(
+                            message_type="AMBULANCE_ALERT",
+                            now_s=now_s,
+                            eta_s=self._last_eta_s,
+                            hop_index=self._route_index[agent_id],
+                            sender=agent_id,
+                        )
+                        lead_time = self._manager.lead_time_s(0)
+                        self._manager.handle_message(
+                            agent_id,
+                            rearm_message,
+                            now_s,
+                            lead_time_s=lead_time,
+                        )
+                        # Arm the next target; the preemption gate will
+                        # re-open when ETA meets lead_time.
+                        self._repeat_crossing_pending[agent_id] = next_same
+                        self._active_targets[agent_id] = next_same
+                        self._preemption_gate_open.discard(agent_id)
+                        self._recovery_started_at.pop(agent_id, None)
+                        # The loop continues and will collect the
+                        # RECOVERY→NORMAL and (if ETA≤lead_time) the
+                        # NORMAL→EMERGENCY transitions next.
+                        continue
+
             elif (
                 transition["from"] == ModeManager.RECOVERY
                 and transition["to"] == ModeManager.NORMAL
             ):
-                agent_id = str(transition["agent"])
                 started = self._recovery_started_at.pop(agent_id, None)
                 if started is not None:
                     self._record(
                         {
                             "event": "mode_recovery_complete",
-                            "time_s": transition["time"],
+                            "time_s": now_s,
                             "agent_id": agent_id,
-                            "recovery_duration_s": float(transition["time"])
-                            - started,
+                            "recovery_duration_s": now_s - started,
                         }
                     )
         if self._bus is not None:

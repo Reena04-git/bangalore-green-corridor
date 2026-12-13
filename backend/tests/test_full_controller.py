@@ -584,6 +584,182 @@ def test_lost_alert_uses_local_detection_and_arrival_recovers_all_agents():
     }
 
 
+def _make_coordinator(variant: str = "full") -> tuple[FullEmergencyController, RecordingSignalController]:
+    """Return a coordinator and its recording controller for route 1."""
+    route = json.loads(ROUTES_FILE.read_text(encoding="utf-8"))["routes"][0]
+    context = build_route_signal_context(
+        NETWORK_FILE,
+        AGENTS_FILE,
+        tuple(route["route_edges"]),
+    )
+    ctrl = RecordingSignalController()
+    coordinator = FullEmergencyController(
+        variant=variant,
+        seed=1,
+        ambulance_id="ambulance",
+        route_edges=context.route_edges,
+        network_file=NETWORK_FILE,
+        agents_file=AGENTS_FILE,
+        sensor=RouteSensorStub(context),
+        signal_controller=ctrl,
+    )
+    return coordinator, ctrl
+
+
+def _a07_movements(coordinator: FullEmergencyController) -> tuple:
+    """Return (first, second) RouteMovements for A07 on route 1."""
+    return tuple(coordinator.context.movements_by_agent["A07"])
+
+
+def _simulate_pass(
+    coordinator: FullEmergencyController,
+    movement,
+    now_s: float,
+    eta_to_agent: float,
+    speed_mps: float = 10.0,
+) -> list[dict]:
+    """Feed one route-state update that places the ambulance approaching movement."""
+    edge_length = coordinator.context.edge_lengths_m[movement.from_edge]
+    distance_remaining = max(1.0, eta_to_agent * speed_mps)
+    lane_pos = max(0.0, edge_length - distance_remaining)
+    lane_id = movement.link_lanes[movement.link_indices[0]][0]
+    return coordinator.update(
+        now_s,
+        {
+            "edge_id": movement.from_edge,
+            "lane_id": lane_id,
+            "lane_position_m": lane_pos,
+            "speed_mps": speed_mps,
+            "route_index": movement.route_index,
+        },
+    )
+
+
+def test_repeated_crossing_within_threshold_skips_recovery():
+    """When the second A07 crossing ETA is ≤120 s, RECOVERY is skipped.
+
+    After the skip the manager must not be in RECOVERY.  It may be NORMAL
+    (with a queued alert) or EMERGENCY if ETA already falls within lead_time.
+    """
+    coordinator, _ = _make_coordinator()
+    first, second = _a07_movements(coordinator)
+    assert first.route_index == 52
+    assert second.route_index == 70
+
+    coordinator._manager.local_detection("A07", "ambulance", 10.0, 5.0, 0.0, 11.0)
+    coordinator._active_targets["A07"] = first
+    coordinator._last_eta_s["A07"] = 60.0
+
+    # Flag as passed at t=1; drive past passed_stop_line_clearance_s (3 s)
+    # at t=4 so the manager actually transitions EMERGENCY→RECOVERY.
+    coordinator._manager.update(
+        "A07", 1.0, held_approach_queue=0, ambulance_passed_stop_line=True
+    )
+    coordinator._manager.update("A07", 4.0, held_approach_queue=0)
+    coordinator._collect_component_logs()
+
+    snapshot = coordinator._manager.snapshot("A07")
+    assert snapshot.mode != ModeManager.RECOVERY, (
+        f"Expected NORMAL or EMERGENCY after skip, got {snapshot.mode}"
+    )
+    assert coordinator._active_targets.get("A07") == second
+
+    skip_events = [
+        e for e in coordinator._history
+        if e["event"] == "repeat_crossing_recovery_skipped"
+    ]
+    assert len(skip_events) == 1
+    assert skip_events[0]["agent_id"] == "A07"
+    assert skip_events[0]["from_route_index"] == 52
+    assert skip_events[0]["to_route_index"] == 70
+
+    recovery_to_normal = [
+        t for t in coordinator._manager.transition_log
+        if t["agent"] == "A07"
+        and t["from"] == ModeManager.RECOVERY
+        and t["to"] == ModeManager.NORMAL
+    ]
+    assert all(t.get("reason") == "recovery_complete" for t in recovery_to_normal)
+
+
+def test_repeated_crossing_beyond_threshold_runs_normal_recovery():
+    """When the second A07 crossing ETA is >120 s, recovery runs as normal."""
+    coordinator, _ = _make_coordinator()
+    first, _ = _a07_movements(coordinator)
+
+    coordinator._manager.local_detection("A07", "ambulance", 10.0, 5.0, 0.0, 11.0)
+    coordinator._active_targets["A07"] = first
+    coordinator._last_eta_s["A07"] = 200.0
+
+    coordinator._manager.update(
+        "A07", 1.0, held_approach_queue=0, ambulance_passed_stop_line=True
+    )
+    # Drive past clearance window to trigger EMERGENCY→RECOVERY.
+    # Use held_approach_queue > recovery_queue_threshold (3) to keep it in RECOVERY.
+    coordinator._manager.update("A07", 4.0, held_approach_queue=5)
+    coordinator._collect_component_logs()
+
+    assert coordinator._manager.snapshot("A07").mode == ModeManager.RECOVERY
+
+    skip_events = [
+        e for e in coordinator._history
+        if e["event"] == "repeat_crossing_recovery_skipped"
+    ]
+    assert len(skip_events) == 0
+
+
+def test_repeated_crossing_second_crossing_uses_safe_clearance():
+    """After re-arming for the second A07 crossing, _active_targets points at
+    the second movement with link indices 9 and 10, not 2 and 3 from the first.
+    """
+    coordinator, ctrl = _make_coordinator()
+    first, second = _a07_movements(coordinator)
+
+    coordinator._manager.local_detection("A07", "ambulance", 10.0, 5.0, 0.0, 11.0)
+    coordinator._active_targets["A07"] = first
+    coordinator._last_eta_s["A07"] = 60.0
+
+    coordinator._manager.update(
+        "A07", 1.0, held_approach_queue=0, ambulance_passed_stop_line=True
+    )
+    coordinator._manager.update("A07", 4.0, held_approach_queue=0)
+    coordinator._collect_component_logs()
+
+    assert coordinator._active_targets.get("A07") == second
+    assert set(second.link_indices) == {9, 10}
+
+
+def test_a08_repeated_crossing_adjacent_indices_skips_recovery():
+    """A08 has two consecutive movements on the same TLS (indices 82, 83).
+    Both are always within 120 s, so recovery is skipped.
+    """
+    coordinator, _ = _make_coordinator()
+    a08_movements = coordinator.context.movements_by_agent.get("A08", ())
+    assert len(a08_movements) == 2, "A08 expected to have 2 movements on route 1"
+    first_a08, second_a08 = a08_movements
+    assert first_a08.tls_id == second_a08.tls_id
+
+    coordinator._manager.local_detection("A08", "ambulance", 10.0, 5.0, 0.0, 11.0)
+    coordinator._active_targets["A08"] = first_a08
+    coordinator._last_eta_s["A08"] = 20.0
+
+    coordinator._manager.update(
+        "A08", 1.0, held_approach_queue=0, ambulance_passed_stop_line=True
+    )
+    coordinator._manager.update("A08", 4.0, held_approach_queue=0)
+    coordinator._collect_component_logs()
+
+    assert coordinator._manager.snapshot("A08").mode != ModeManager.RECOVERY
+    assert coordinator._active_targets.get("A08") == second_a08
+
+    skip_events = [
+        e for e in coordinator._history
+        if e["event"] == "repeat_crossing_recovery_skipped"
+        and e["agent_id"] == "A08"
+    ]
+    assert len(skip_events) == 1
+
+
 @pytest.mark.slow
 def test_full_simulation_is_deterministic_safe_and_idle_matches_fixed():
     first = run_simulation(
