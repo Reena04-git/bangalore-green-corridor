@@ -152,6 +152,7 @@ class SUMOSensor:
                 lane_id: self._lane_capacities[lane_id]
                 for lane_id in movement_lanes
             },
+            program_id=str(self._traci.trafficlight.getProgram(tls_id)),
         )
 
     def _map_edge_lanes(self) -> dict[str, tuple[str, ...]]:

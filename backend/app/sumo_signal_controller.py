@@ -23,3 +23,9 @@ class SUMOSignalController(SignalControllerInterface):
 
     def set_phase_duration(self, tls_id: str, duration_s: float) -> None:
         self._traci.trafficlight.setPhaseDuration(tls_id, duration_s)
+
+    def set_signal_state(self, tls_id: str, state: str) -> None:
+        self._traci.trafficlight.setRedYellowGreenState(tls_id, state)
+
+    def set_program(self, tls_id: str, program_id: str) -> None:
+        self._traci.trafficlight.setProgram(tls_id, program_id)

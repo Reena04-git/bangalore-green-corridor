@@ -48,6 +48,7 @@ class TLSSignalObservation:
     movements: tuple[SignalMovement, ...]
     lane_halting_counts: dict[str, int]
     lane_capacities: dict[str, float]
+    program_id: str
 
 
 class SensorInterface(Protocol):
@@ -99,3 +100,16 @@ class SignalControllerInterface(ABC):
     @abstractmethod
     def set_phase_duration(self, tls_id: str, duration_s: float) -> None:
         """Set the remaining duration of the current phase in seconds."""
+
+    @abstractmethod
+    def set_signal_state(self, tls_id: str, state: str) -> None:
+        """Override the current red-yellow-green state.
+
+        SUMO assigns the ``online`` program while this override is active.
+        Callers restore a loaded program with ``set_program`` before returning
+        the signal to its scheduled phases.
+        """
+
+    @abstractmethod
+    def set_program(self, tls_id: str, program_id: str) -> None:
+        """Select a traffic-light program that is already loaded in SUMO."""

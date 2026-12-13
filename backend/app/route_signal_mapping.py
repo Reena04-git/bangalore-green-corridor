@@ -285,14 +285,27 @@ class _TLSActuationState:
     recovery_phase: int | None = None
     recovery_phase_started_at_s: float | None = None
     recovery_extended: bool = False
+    original_program_id: str | None = None
+    clearance_stage: str | None = None
+    clearance_stage_started_at_s: float | None = None
+    clearance_return_phase: int | None = None
+    intended_target_phase: int | None = None
+    yellow_state: str | None = None
+    all_red_state: str | None = None
 
 
 class SafeSignalActuator:
-    """Extend safe green phases through the controller interface only.
+    """Hold a target green, or reach it through yellow and all-red.
 
-    It never selects a phase directly. SUMO advances through the loaded static
-    program, so its yellow and all-red intervals remain unchanged and ordered.
+    A conflicting green is never replaced by another green directly. After the
+    configured minimum green, the actuator derives yellow, holds it, holds
+    all-red, restores the original SUMO program, and only then selects the
+    target phase. ``set_signal_state`` puts SUMO in the online program, so
+    every clearance path restores the saved program before returning.
     """
+
+    YELLOW_HOLD_S = 3.0
+    ALL_RED_HOLD_S = 2.0
 
     def __init__(
         self,
@@ -300,11 +313,13 @@ class SafeSignalActuator:
         maximum_hold_s: float = 40.0,
         recovery_queue_threshold: int = 3,
         recovery_max_s: float = 90.0,
+        minimum_green_s: float = 10.0,
     ) -> None:
         self._controller = controller
         self.maximum_hold_s = maximum_hold_s
         self.recovery_queue_threshold = recovery_queue_threshold
         self.recovery_max_s = recovery_max_s
+        self.minimum_green_s = minimum_green_s
         self._states: dict[str, _TLSActuationState] = {}
         self.events: list[dict[str, object]] = []
         self._hold_durations: list[tuple[str, float]] = []
@@ -324,14 +339,29 @@ class SafeSignalActuator:
         recovery_started_at_s: float | None,
         allow_recovery: bool = True,
     ) -> None:
-        """Update one TLS without bypassing its programmed phase sequence."""
+        """Advance one TLS, including timed yellow and all-red clearance."""
         state = self._states.setdefault(tls_id, _TLSActuationState(held_phases=set()))
+        if observation.program_id and observation.program_id != "online":
+            state.original_program_id = observation.program_id
         phase = next(
             (item for item in observation.phases if item.index == observation.phase_index),
             None,
         )
         if phase is None:
             raise ValueError(f"Observed phase is absent from TLS {tls_id} program")
+
+        if state.clearance_stage is not None:
+            self._advance_clearance(
+                agent_id,
+                tls_id,
+                state,
+                observation,
+                now_s,
+                mode,
+                target_phases,
+                target_link_indices,
+            )
+            return
 
         if state.phase_index != observation.phase_index:
             if state.recovery_phase is not None:
@@ -358,23 +388,19 @@ class SafeSignalActuator:
 
         assert state.phase_started_at_s is not None
         phase_age_s = max(0.0, now_s - state.phase_started_at_s)
-        phase_is_green = any(
-            index < len(phase.state) and phase.state[index] in {"G", "g"}
-            for index in target_link_indices
-        )
         if (
             state.preemption_started_at_s is not None
             and state.preemption_phase == observation.phase_index
             and phase_age_s >= phase.duration_s
         ):
             state.target_green_minimum_completed = True
-        is_target_green = (
+        serves_target = (
             mode == "EMERGENCY"
             and observation.phase_index in target_phases
-            and phase_is_green
+            and self._links_all_green(phase.state, target_link_indices)
         )
 
-        if is_target_green:
+        if serves_target:
             if state.preemption_started_at_s is None:
                 state.preemption_started_at_s = now_s
                 state.preemption_phase = observation.phase_index
@@ -411,6 +437,40 @@ class SafeSignalActuator:
                 desired_remaining_s,
             )
             return
+
+        if (
+            mode == "EMERGENCY"
+            and target_phases
+            and self._phase_has_green(phase)
+            and not self._links_all_green(phase.state, target_link_indices)
+        ):
+            if phase_age_s + 1e-9 < self.minimum_green_s:
+                self._hold_until_minimum_green(
+                    tls_id,
+                    phase_age_s,
+                    observation.phase_remaining_s,
+                )
+                return
+            if state.preemption_started_at_s is not None:
+                self._finish_preemption(
+                    agent_id,
+                    tls_id,
+                    state,
+                    now_s,
+                    phase_age_s,
+                    phase,
+                )
+            if self._begin_clearance(
+                agent_id,
+                tls_id,
+                state,
+                observation,
+                phase,
+                now_s,
+                target_phases,
+                target_link_indices,
+            ):
+                return
 
         if state.preemption_started_at_s is not None:
             self._finish_preemption(agent_id, tls_id, state, now_s, phase_age_s, phase)
@@ -669,3 +729,239 @@ class SafeSignalActuator:
     @staticmethod
     def _phase_has_clearance(phase: SignalPhase) -> bool:
         return any(char in {"Y", "y"} for char in phase.state)
+
+    @staticmethod
+    def derive_yellow_state(current_state: str, target_state: str) -> str:
+        """Yellow only the greens that the target phase does not keep."""
+        if len(current_state) != len(target_state):
+            raise ValueError(
+                "current and target signal states must have equal length"
+            )
+        derived: list[str] = []
+        for current, target in zip(current_state, target_state):
+            if current in {"G", "g"} and target not in {"G", "g"}:
+                derived.append("y" if current == "g" else "Y")
+            else:
+                derived.append(current)
+        return "".join(derived)
+
+    def _hold_until_minimum_green(
+        self,
+        tls_id: str,
+        phase_age_s: float,
+        phase_remaining_s: float,
+    ) -> None:
+        remaining_until_minimum = self.minimum_green_s - phase_age_s
+        if phase_remaining_s + 1e-9 < remaining_until_minimum:
+            self._controller.set_phase_duration(tls_id, remaining_until_minimum)
+
+    def _begin_clearance(
+        self,
+        agent_id: str,
+        tls_id: str,
+        state: _TLSActuationState,
+        observation: TLSSignalObservation,
+        phase: SignalPhase,
+        now_s: float,
+        target_phases: frozenset[int],
+        target_link_indices: tuple[int, ...],
+    ) -> bool:
+        target = self._intended_target_phase(
+            observation,
+            phase.index,
+            target_phases,
+            target_link_indices,
+        )
+        if target is None:
+            return False
+        program_id = state.original_program_id
+        if not program_id or program_id == "online":
+            raise RuntimeError(
+                f"TLS {tls_id} has no original signal program to restore"
+            )
+        yellow_state = self.derive_yellow_state(phase.state, target.state)
+        state.clearance_stage = "yellow"
+        state.clearance_stage_started_at_s = now_s
+        state.clearance_return_phase = phase.index
+        state.intended_target_phase = target.index
+        state.yellow_state = yellow_state
+        state.all_red_state = "r" * len(phase.state)
+        self._controller.set_signal_state(tls_id, yellow_state)
+        self._controller.set_phase_duration(tls_id, self.YELLOW_HOLD_S)
+        self.events.append(
+            {
+                "event": "preemption_yellow_start",
+                "time_s": now_s,
+                "agent_id": agent_id,
+                "tls_id": tls_id,
+                "from_phase": phase.index,
+                "target_phase": target.index,
+                "program_id": program_id,
+                "signal_state": yellow_state,
+            }
+        )
+        return True
+
+    def _advance_clearance(
+        self,
+        agent_id: str,
+        tls_id: str,
+        state: _TLSActuationState,
+        observation: TLSSignalObservation,
+        now_s: float,
+        mode: str,
+        target_phases: frozenset[int],
+        target_link_indices: tuple[int, ...],
+    ) -> None:
+        if mode != "EMERGENCY" or not target_phases:
+            self._abort_clearance(agent_id, tls_id, state, now_s, mode)
+            return
+        started = state.clearance_stage_started_at_s
+        if started is None:
+            raise RuntimeError(f"TLS {tls_id} clearance is missing a start time")
+        elapsed_s = max(0.0, now_s - started)
+        if state.clearance_stage == "yellow":
+            if elapsed_s + 1e-9 < self.YELLOW_HOLD_S:
+                return
+            if not state.all_red_state:
+                raise RuntimeError(f"TLS {tls_id} is missing an all-red state")
+            self._controller.set_signal_state(tls_id, state.all_red_state)
+            self._controller.set_phase_duration(tls_id, self.ALL_RED_HOLD_S)
+            state.clearance_stage = "all_red"
+            state.clearance_stage_started_at_s = now_s
+            self.events.append(
+                {
+                    "event": "preemption_all_red_start",
+                    "time_s": now_s,
+                    "agent_id": agent_id,
+                    "tls_id": tls_id,
+                    "signal_state": state.all_red_state,
+                    "target_phase": state.intended_target_phase,
+                }
+            )
+            return
+        if state.clearance_stage != "all_red":
+            raise RuntimeError(
+                f"Unknown clearance stage {state.clearance_stage} for TLS {tls_id}"
+            )
+        if elapsed_s + 1e-9 < self.ALL_RED_HOLD_S:
+            return
+        refreshed = self._intended_target_phase(
+            observation,
+            state.clearance_return_phase
+            if state.clearance_return_phase is not None
+            else observation.phase_index,
+            target_phases,
+            target_link_indices,
+        )
+        if refreshed is not None:
+            state.intended_target_phase = refreshed.index
+        if (
+            state.intended_target_phase is None
+            or state.intended_target_phase not in target_phases
+            or refreshed is None
+            or not self._links_all_green(refreshed.state, target_link_indices)
+        ):
+            self._abort_clearance(agent_id, tls_id, state, now_s, mode)
+            return
+        self._restore_saved_program(
+            tls_id,
+            state,
+            state.intended_target_phase,
+        )
+        self.events.append(
+            {
+                "event": "preemption_program_restored",
+                "time_s": now_s,
+                "agent_id": agent_id,
+                "tls_id": tls_id,
+                "program_id": state.original_program_id,
+                "phase_index": state.intended_target_phase,
+            }
+        )
+        state.clearance_stage = None
+        state.clearance_stage_started_at_s = None
+        state.yellow_state = None
+        state.all_red_state = None
+
+    def _abort_clearance(
+        self,
+        agent_id: str,
+        tls_id: str,
+        state: _TLSActuationState,
+        now_s: float,
+        mode: str,
+    ) -> None:
+        return_phase = (
+            state.clearance_return_phase
+            if state.clearance_return_phase is not None
+            else state.phase_index
+        )
+        if return_phase is None:
+            raise RuntimeError(
+                f"TLS {tls_id} cannot leave the online program without a phase"
+            )
+        self._restore_saved_program(tls_id, state, return_phase)
+        self.events.append(
+            {
+                "event": "preemption_clearance_interrupted",
+                "time_s": now_s,
+                "agent_id": agent_id,
+                "tls_id": tls_id,
+                "mode": mode,
+                "program_id": state.original_program_id,
+                "phase_index": return_phase,
+            }
+        )
+        state.clearance_stage = None
+        state.clearance_stage_started_at_s = None
+        state.intended_target_phase = None
+        state.yellow_state = None
+        state.all_red_state = None
+
+    def _restore_saved_program(
+        self,
+        tls_id: str,
+        state: _TLSActuationState,
+        phase_index: int,
+    ) -> None:
+        program_id = state.original_program_id
+        if not program_id or program_id == "online":
+            raise RuntimeError(
+                f"TLS {tls_id} has no original signal program to restore"
+            )
+        self._controller.set_program(tls_id, program_id)
+        self._controller.set_phase(tls_id, phase_index)
+
+    def _intended_target_phase(
+        self,
+        observation: TLSSignalObservation,
+        current_phase: int,
+        target_phases: frozenset[int],
+        target_link_indices: tuple[int, ...],
+    ) -> SignalPhase | None:
+        matches = [
+            phase
+            for phase in observation.phases
+            if phase.index in target_phases
+            and self._links_all_green(phase.state, target_link_indices)
+        ]
+        if not matches:
+            return None
+        cycle = len(observation.phases)
+        return min(
+            matches,
+            key=lambda phase: (
+                (phase.index - current_phase - 1) % cycle,
+                phase.index,
+            ),
+        )
+
+    @staticmethod
+    def _links_all_green(state: str, link_indices: tuple[int, ...]) -> bool:
+        if not link_indices:
+            return False
+        return all(
+            0 <= index < len(state) and state[index] in {"G", "g"}
+            for index in link_indices
+        )

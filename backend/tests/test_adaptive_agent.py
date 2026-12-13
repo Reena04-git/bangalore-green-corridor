@@ -54,6 +54,7 @@ class RecordingSensor:
                 "in1": 5.0,
                 "out1": 10.0,
             },
+            program_id="0",
         )
 
     def tls_signal_observation(self, tls_id: str) -> TLSSignalObservation:
@@ -67,6 +68,8 @@ class RecordingController:
         self.phases = {"tls": 0}
         self.phase_changes: list[tuple[str, int]] = []
         self.duration_changes: list[tuple[str, int, float]] = []
+        self.signal_states: dict[str, str] = {}
+        self.programs: dict[str, str] = {}
 
     def set_phase(self, tls_id: str, phase_index: int) -> None:
         self.phase_changes.append((tls_id, phase_index))
@@ -82,6 +85,12 @@ class RecordingController:
         self.duration_changes.append(
             (tls_id, self.phases[tls_id], duration_s)
         )
+
+    def set_signal_state(self, tls_id: str, state: str) -> None:
+        self.signal_states[tls_id] = state
+
+    def set_program(self, tls_id: str, program_id: str) -> None:
+        self.programs[tls_id] = program_id
 
 
 def make_agent() -> tuple[JunctionAgent, RecordingSensor, RecordingController]:

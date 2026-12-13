@@ -33,8 +33,11 @@ class RecordingSignalController:
     def __init__(self) -> None:
         self.current_phase = {"tls": 0}
         self.remaining = {"tls": 10.0}
+        self.program_ids = {"tls": "0"}
         self.phase_duration_calls: list[tuple[str, int, float]] = []
         self.phase_calls: list[tuple[str, int]] = []
+        self.signal_state_calls: list[tuple[str, str]] = []
+        self.program_calls: list[tuple[str, str]] = []
 
     def set_phase(self, tls_id: str, phase_index: int) -> None:
         self.phase_calls.append((tls_id, phase_index))
@@ -51,6 +54,14 @@ class RecordingSignalController:
             (tls_id, self.current_phase.get(tls_id, 0), duration_s)
         )
         self.remaining[tls_id] = duration_s
+
+    def set_signal_state(self, tls_id: str, state: str) -> None:
+        self.signal_state_calls.append((tls_id, state))
+        self.program_ids[tls_id] = "online"
+
+    def set_program(self, tls_id: str, program_id: str) -> None:
+        self.program_calls.append((tls_id, program_id))
+        self.program_ids[tls_id] = program_id
 
 
 def observation(
@@ -69,6 +80,7 @@ def observation(
         ),
         lane_halting_counts={"in0": queue, "in1": queue},
         lane_capacities={"in0": 10.0, "in1": 10.0},
+        program_id="0",
     )
 
 
@@ -288,6 +300,7 @@ class RouteSensorStub:
             movements=tuple(movements),
             lane_halting_counts=queues,
             lane_capacities=capacities,
+            program_id="0",
         )
 
 
