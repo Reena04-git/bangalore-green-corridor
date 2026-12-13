@@ -163,7 +163,7 @@ def test_eta_large_change_requests_replan_and_lead_time_is_bounded():
     assert changed.status == "replan"
 
     assert predictor.lead_time_s(0) == 11.0
-    assert predictor.lead_time_s(100) == 60.0
+    assert predictor.lead_time_s(100) == 90.0
 
 
 def test_mode_alert_duplicate_cancel_and_recovery_transitions():
@@ -317,4 +317,4 @@ def test_local_detection_radius_and_lead_time_bounds():
         manager.EMERGENCY
     )
     assert manager.lead_time_s(0) == 11.0
-    assert manager.lead_time_s(100) == 60.0
+    assert manager.lead_time_s(100) == 90.0

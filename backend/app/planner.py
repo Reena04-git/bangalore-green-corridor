@@ -17,7 +17,7 @@ class PlannerConfig:
     clearance_s: float = 6.0
     buffer_s: float = 5.0
     minimum_lead_time_s: float = 10.0
-    maximum_lead_time_s: float = 60.0
+    maximum_lead_time_s: float = 90.0
 
     def __post_init__(self) -> None:
         values = (

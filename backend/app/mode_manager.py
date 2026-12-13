@@ -17,7 +17,7 @@ class ModeManagerConfig:
     buffer_s: float = 5.0
     discharge_headway_s: float = 2.0
     minimum_lead_time_s: float = 10.0
-    maximum_lead_time_s: float = 60.0
+    maximum_lead_time_s: float = 90.0
     recovery_queue_threshold: int = 3
     recovery_max_s: float = 90.0
     timeout_after_eta_s: float = 60.0
