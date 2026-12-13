@@ -1,0 +1,37 @@
+PAIRED % CHANGE VS FIXED (negative = better), by scenario / route / controller
+offpeak   route 1 full                   n=10 | time  -15.9% [-20.3,-11.5] | stops  -43.3% [-59.4,-27.2] | civ   -2.7% [-3.8,-1.7]
+peak      route 1 full                   n=10 | time  -22.7% [-29.9,-15.5] | stops  -69.0% [-89.8,-48.2] | civ   -3.5% [-5.6,-1.3]
+peak      route 1 full_loss100           n=10 | time  -11.2% [-17.8,-4.7] | stops  -14.0% [-29.8,+1.8] | civ   -3.1% [-5.5,-0.6]
+peak      route 1 full_loss30            n=10 | time  -19.7% [-26.5,-12.8] | stops  -29.5% [-65.1,+6.1] | civ   -3.3% [-5.9,-0.8]
+peak      route 1 full_no_advance        n=10 | time  -11.2% [-17.8,-4.7] | stops  -14.0% [-29.8,+1.8] | civ   -3.1% [-5.5,-0.6]
+peak      route 1 full_no_coordination   n=10 | time  -11.2% [-17.8,-4.7] | stops  -14.0% [-29.8,+1.8] | civ   -3.1% [-5.5,-0.6]
+peak      route 1 full_no_recovery       n=10 | time  -13.8% [-20.4,-7.2] | stops  -43.0% [-57.8,-28.2] | civ   -3.4% [-5.7,-1.0]
+peak      route 2 full                   n=10 | time  -14.3% [-21.0,-7.6] | stops  -72.2% [-106.1,-38.3] | civ   +0.1% [-0.5,+0.7]
+peak      route 3 full                   n=10 | time  -37.2% [-57.6,-16.9] | stops  -19.5% [-81.1,+42.2] | civ   -9.5% [-13.0,-5.9]
+congested route 1 full                   n=10 | time  -28.7% [-36.5,-20.8] | stops  -39.5% [-58.9,-20.1] | civ   -3.9% [-6.4,-1.3]
+
+LARGEST FIXED-CONTROLLER AMBULANCE TIMES (peak)
+ route_id  seed  ambulance_travel_time_s  ambulance_stops
+        3    12                   3111.0               20
+        3    13                   2972.0               19
+        3    10                   1161.0               15
+        3     9                   1125.0               14
+        3    11                   1036.0                7
+        3    15                    936.0                7
+        1     6                    864.0                5
+        1    12                    861.0                5
+
+AMBULANCE TIME BY ROUTE (peak, mean seconds)
+                                 mean    min     max  count
+route_id controller                                        
+1        fixed                  718.7  638.0   864.0     10
+         full                   548.5  517.0   611.0     10
+         full_loss100           632.1  538.0   672.0     10
+         full_loss30            571.0  517.0   646.0     10
+         full_no_advance        632.1  538.0   672.0     10
+         full_no_coordination   632.1  538.0   672.0     10
+         full_no_recovery       613.3  538.0   656.0     10
+2        fixed                  305.5  257.0   337.0     10
+         full                   259.3  251.0   267.0     10
+3        fixed                 1322.8  601.0  3111.0     10
+         full                   643.3  534.0   996.0     10
