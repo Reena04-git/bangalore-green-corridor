@@ -505,8 +505,30 @@ class SUMOSensor:
                 "current_phases": state.current_phases,
                 "phase_elapsed_s": state.phase_elapsed_s,
             }
+        amb_pos = self.ambulance_position()
+        if amb_pos is not None and self._ambulance_id in self._traci.vehicle.getIDList():
+            amb_pos = dict(amb_pos)
+            amb_pos["speed_mps"] = float(
+                self._traci.vehicle.getSpeed(self._ambulance_id)
+            )
+            # Collect ETA to the nearest upcoming agent TLS from getNextTLS.
+            next_tls = self._traci.vehicle.getNextTLS(self._ambulance_id)
+            tls_agent_set = set(self._tls_to_agent.keys())
+            agent_next_tls = [
+                entry for entry in next_tls if entry[0] in tls_agent_set
+            ]
+            if agent_next_tls:
+                # entry: (tls_id, link_index, distance_m, state)
+                nearest = min(agent_next_tls, key=lambda e: e[2])
+                speed = amb_pos["speed_mps"]
+                dist = float(nearest[2])
+                amb_pos["eta_to_next_agent_s"] = (
+                    round(dist / speed, 1) if speed > 0.5 else None
+                )
+            else:
+                amb_pos["eta_to_next_agent_s"] = None
         return {
             "time_s": float(self._traci.simulation.getTime()),
             "agents": agents,
-            "ambulance": self.ambulance_position(),
+            "ambulance": amb_pos,
         }

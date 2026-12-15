@@ -22,6 +22,12 @@ from backend.app.sumo_simulation import SUMOSimulation
 from backend.src import config
 from backend.src.demand_generator import generate_demand_file
 from backend.experiments.metrics import compute_run_metrics
+from backend.src.replay_recorder import (
+    ReplayRecorder,
+    build_route_polyline,
+    replay_output_path,
+    update_index,
+)
 
 
 ADAPTIVE_CONFIG_FILE = (
@@ -35,6 +41,9 @@ FULL_CONTROLLERS = {
     "full_loss30",
     "full_loss100",
 }
+
+# Canonical replays directory (relative to repo root).
+_REPLAYS_DIR = config.REPO_ROOT / "results" / "replays"
 
 
 def _adaptive_settings() -> dict[str, Any]:
@@ -133,6 +142,95 @@ def _trip_metrics_by_type(trips: list[dict[str, Any]]) -> dict[str, dict[str, An
     }
 
 
+def _classify_signal(state_char: str) -> str:
+    """Map a SUMO RYG character to the compact G/y/r classification."""
+    if state_char in {"G", "g"}:
+        return "G"
+    if state_char in {"y", "Y"}:
+        return "y"
+    return "r"
+
+
+def _agent_signal_states(
+    traci: Any,
+    tls_to_agent: dict[str, str],
+    route_agents: list[str],
+    ambulance_id: str,
+) -> dict[str, str]:
+    """Return the signal state seen by the ambulance for each route agent.
+
+    For each agent we look at the ambulance's upcoming TLS list and pick the
+    link-index state.  If the ambulance is not on the network or has no
+    upcoming TLS for a given agent we default to 'r'.
+    """
+    # Build a reverse map: agent_id → set[tls_id]
+    agent_tls: dict[str, set[str]] = {}
+    for tls_id, agent_id in tls_to_agent.items():
+        agent_tls.setdefault(agent_id, set()).add(tls_id)
+
+    result: dict[str, str] = {aid: "r" for aid in route_agents}
+    if ambulance_id not in traci.vehicle.getIDList():
+        return result
+
+    next_tls = traci.vehicle.getNextTLS(ambulance_id)
+    # next_tls: list of (tls_id, link_index, distance, state_char)
+    for tls_id, link_index, _distance, state_char in next_tls:
+        agent_id = tls_to_agent.get(tls_id)
+        if agent_id is not None and agent_id in result:
+            # Use the first (nearest) entry for this agent.
+            if result[agent_id] == "r":
+                state_str = traci.trafficlight.getRedYellowGreenState(tls_id)
+                if link_index < len(state_str):
+                    result[agent_id] = _classify_signal(state_str[link_index])
+    return result
+
+
+def _nearby_vehicles(
+    traci: Any,
+    ambulance_id: str,
+    route_lats: list[float],
+    route_lons: list[float],
+    radius_m: float = 400.0,
+) -> list[tuple[float, float, str]]:
+    """Return (lat, lon, type_code) for civilian vehicles near the route.
+
+    Uses a bounding-box pre-filter (cheap) before the full distance check
+    (more expensive but still O(vehicles) per step).
+    """
+    if not route_lats:
+        return []
+
+    # Bounding-box expanded by radius_m converted to rough degrees.
+    DEG_PER_M_LAT = 1.0 / 111_320.0
+    lat_ref = sum(route_lats) / len(route_lats)
+    DEG_PER_M_LON = 1.0 / (111_320.0 * max(abs(math.cos(math.radians(lat_ref))), 1e-6))
+    lat_margin = radius_m * DEG_PER_M_LAT
+    lon_margin = radius_m * DEG_PER_M_LON
+
+    min_lat = min(route_lats) - lat_margin
+    max_lat = max(route_lats) + lat_margin
+    min_lon = min(route_lons) - lon_margin
+    max_lon = max(route_lons) + lon_margin
+
+    vehicles: list[tuple[float, float, str]] = []
+    for vid in traci.vehicle.getIDList():
+        if vid == ambulance_id:
+            continue
+        x, y = traci.vehicle.getPosition(vid)
+        lon, lat = traci.simulation.convertGeo(x, y)
+        if not (min_lat <= lat <= max_lat and min_lon <= lon <= min_lon + 2 * lon_margin):
+            # Quick bbox check failed — skip expensive distance calc.
+            if not (min_lat <= lat <= max_lat and min_lon <= lon <= max_lon):
+                continue
+        # Exact distance check: Haversine approximation.
+        dlat = (lat - lat_ref) / DEG_PER_M_LAT
+        dlon = (lon - (sum(route_lons) / len(route_lons))) / DEG_PER_M_LON
+        if math.sqrt(dlat * dlat + dlon * dlon) <= radius_m:
+            vtype = traci.vehicle.getTypeID(vid)
+            vehicles.append((lat, lon, vtype))
+    return vehicles
+
+
 def run_simulation(
     scenario: str,
     seed: int,
@@ -223,8 +321,6 @@ def run_simulation(
     ]
     if controller == "signals_off":
         command.append("--tls.all-off")
-    if record_replay:
-        command.extend(["--fcd-output", str(fcd_path)])
 
     inserted_ids: set[str] = set()
     completed_ids: set[str] = set()
@@ -237,6 +333,61 @@ def run_simulation(
     queue_samples: list[dict[str, int]] = []
     label = f"whitefield_{run_id}"
     simulation: SUMOSimulation | None = None
+
+    # ---------------------------------------------------------------------------
+    # Replay recorder setup (all purely observational — no simulation impact)
+    # ---------------------------------------------------------------------------
+    replay_recorder: ReplayRecorder | None = None
+    replay_json_out: Path | None = None
+    _route_lats: list[float] = []
+    _route_lons: list[float] = []
+    _route_agents: list[str] = []
+    _running_stops = 0
+    _running_red_entries = 0
+
+    if record_replay and ambulance and (controller in FULL_CONTROLLERS or controller == "fixed"):
+        area_cfg = config.current_area()
+        route_payload = json.loads(
+            config.AMBULANCE_ROUTES_FILE.read_text(encoding="utf-8")
+        )["routes"]
+        if 1 <= route_id <= len(route_payload):
+            route_data = route_payload[route_id - 1]
+            route_edges = route_data["route_edges"]
+            polyline = build_route_polyline(route_edges, config.NETWORK_FILE)
+            if not polyline:
+                # Fallback: use origin/destination as a two-point polyline.
+                polyline = [
+                    [route_data.get("origin_lat", 12.98), route_data.get("origin_lon", 77.73)],
+                    [route_data.get("destination_lat", 12.97), route_data.get("destination_lon", 77.74)],
+                ]
+            _route_lats = [pt[0] for pt in polyline]
+            _route_lons = [pt[1] for pt in polyline]
+            agents_payload = json.loads(
+                config.AGENTS_FILE.read_text(encoding="utf-8")
+            )["agents"]
+            replay_json_out = replay_output_path(
+                _REPLAYS_DIR,
+                area_name=area_cfg.name,
+                scenario=scenario,
+                controller=controller,
+                seed=seed,
+                route_id=route_id,
+            )
+            replay_recorder = ReplayRecorder(
+                area_name=area_cfg.name,
+                scenario=scenario,
+                controller=controller,
+                seed=seed,
+                route_id=route_id,
+                agents_meta=agents_payload,
+                route_polyline=polyline,
+                hospital_lat=float(route_data.get("hospital_lat", route_data.get("destination_lat", 12.97))),
+                hospital_lon=float(route_data.get("hospital_lon", route_data.get("destination_lon", 77.74))),
+                output_path=replay_json_out,
+                ambulance_id=config.AMBULANCE_VEHICLE_ID,
+            )
+            # Collect ordered route agents from the route data.
+            _route_agents = list(route_data.get("ordered_agents", []))
 
     try:
         simulation = SUMOSimulation(command, label, port=traci_port)
@@ -405,6 +556,10 @@ def run_simulation(
                         )
                         + "\n"
                     )
+                    # Notify the replay recorder that the ambulance just departed.
+                    if replay_recorder is not None:
+                        replay_recorder.notify_ambulance_dispatched(actual_departure)
+
                 for vehicle_id in simulation.starting_teleport_ids():
                     teleported_ids.add(vehicle_id)
                     event_log.write(
@@ -431,14 +586,20 @@ def run_simulation(
                     )
 
                 if full_controller is not None:
-                    for event in full_controller.update(
+                    fc_events = full_controller.update(
                         now,
                         sensor.ambulance_route_state(),
                         ambulance_arrived=(
                             config.AMBULANCE_VEHICLE_ID in arrived_this_step
                         ),
-                    ):
+                    )
+                    for event in fc_events:
                         event_log.write(json.dumps(event, sort_keys=True) + "\n")
+                        # Feed mode-transition events to the replay recorder.
+                        if replay_recorder is not None:
+                            replay_recorder.add_mode_event(event)
+                else:
+                    fc_events = []
 
                 if (
                     ambulance
@@ -455,6 +616,64 @@ def run_simulation(
                         ambulance_stops += 1
                     previous_ambulance_speed = speed
 
+                # Notify replay recorder when ambulance arrives.
+                if (
+                    replay_recorder is not None
+                    and config.AMBULANCE_VEHICLE_ID in arrived_this_step
+                ):
+                    replay_recorder.notify_ambulance_arrived(now)
+
+                # ---------------------------------------------------------------
+                # Replay frame recording (purely observational).
+                # ---------------------------------------------------------------
+                if replay_recorder is not None:
+                    snapshot = sensor.replay_snapshot()
+                    # Agent modes from full_controller if available.
+                    if full_controller is not None:
+                        agent_modes = {
+                            aid: full_controller._manager.snapshot(aid).mode
+                            for aid in _route_agents
+                            if aid in full_controller._manager.agent_ids
+                        }
+                    else:
+                        # Fixed/no-controller runs: all agents are NORMAL.
+                        agent_modes = {aid: "NORMAL" for aid in _route_agents}
+                    # Agent signals from TraCI (available for all controllers).
+                    if _route_agents:
+                        agent_signals = _agent_signal_states(
+                            simulation.connection,
+                            sensor._tls_to_agent,
+                            _route_agents,
+                            config.AMBULANCE_VEHICLE_ID,
+                        )
+                    else:
+                        agent_signals = {}
+                    # Nearby civilian vehicles within 400 m of the route.
+                    nearby = _nearby_vehicles(
+                        simulation.connection,
+                        config.AMBULANCE_VEHICLE_ID,
+                        _route_lats,
+                        _route_lons,
+                    )
+                    # Running totals.
+                    _running_stops = ambulance_stops
+                    _running_red_entries = sum(
+                        bool(e["entered_on_red"]) for e in entry_events
+                    )
+                    running_metrics = {
+                        "ambulance_stops": _running_stops,
+                        "red_entries": _running_red_entries,
+                    }
+                    replay_recorder.record_frame(
+                        t=now,
+                        sensor_snapshot=snapshot,
+                        agent_modes=agent_modes,
+                        agent_signals=agent_signals,
+                        nearby_vehicles=nearby,
+                        running_metrics=running_metrics,
+                    )
+                    replay_observations += 1
+
                 if record_replay and int(now) % 5 == 0:
                     with replay_path.open("a", encoding="utf-8") as replay_log:
                         replay_log.write(
@@ -464,7 +683,6 @@ def run_simulation(
                             )
                             + "\n"
                         )
-                    replay_observations += 1
     finally:
         if simulation is not None:
             simulation.close()
@@ -618,14 +836,31 @@ def run_simulation(
             if record_replay
             else None
         ),
-        "fcd_path": (
-            str(fcd_path.relative_to(config.REPO_ROOT))
-            if record_replay
-            else None
-        ),
+        "fcd_path": None,
         "replay_observations": replay_observations,
         **run_metrics,
     }
+
+    # ---------------------------------------------------------------------------
+    # Finalise the structured replay JSON (purely observational post-processing).
+    # ---------------------------------------------------------------------------
+    replay_json_path: str | None = None
+    if replay_recorder is not None and replay_json_out is not None:
+        finalised_path = replay_recorder.finalise(result)
+        update_index(
+            replays_dir=_REPLAYS_DIR,
+            replay_path=finalised_path,
+            summary=result,
+            area_name=config.current_area().name,
+            scenario=scenario,
+            controller=controller,
+            seed=seed,
+            route_id=route_id,
+        )
+        replay_json_path = str(finalised_path.relative_to(config.REPO_ROOT))
+
+    result["replay_json_path"] = replay_json_path
+
     summary_path = run_dir / "summary.json"
     summary_path.write_text(
         json.dumps(result, indent=2, sort_keys=True) + "\n",
@@ -667,7 +902,18 @@ def main() -> None:
         default=True,
     )
     parser.add_argument("--max-steps", type=int, default=config.TOTAL_DURATION_SECONDS)
-    parser.add_argument("--record-replay", action="store_true")
+    parser.add_argument(
+        "--replay",
+        action="store_true",
+        dest="record_replay",
+        help="Record a structured replay JSON under results/replays/.",
+    )
+    parser.add_argument(
+        "--record-replay",
+        action="store_true",
+        dest="record_replay",
+        help="Alias for --replay.",
+    )
     parser.add_argument("--ambulance-departure", type=float)
     parser.add_argument("--traci-port", type=int)
     args = parser.parse_args()
