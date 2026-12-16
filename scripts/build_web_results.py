@@ -1,0 +1,138 @@
+"""Build the website data from the simulation outputs.
+
+Reads  results/runs.csv and results/replays/*.json
+Writes results/web_results.json            (served by the API)
+       frontend/data/web_results.json      (static fallback for the website)
+       frontend/data/replays/*.json        (static fallback copies of replays)
+       frontend/data/replays/list.json     (listing for the static fallback)
+
+Run from the repository root:  python3 scripts/build_web_results.py
+Evaluation seeds only (6-15); tuning seeds 1-5 are never reported.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+from datetime import date
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNS = ROOT / "results" / "runs.csv"
+REPLAYS = ROOT / "results" / "replays"
+OUT_RESULTS = ROOT / "results" / "web_results.json"
+FRONT = ROOT / "frontend" / "data"
+EVAL_SEEDS = range(6, 16)
+
+try:
+    from scipy import stats
+
+    def t_crit(df: int) -> float:
+        return float(stats.t.ppf(0.975, df))
+except Exception:  # scipy missing: small table, falls back to 2.0 for large df
+    _T = {2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262}
+
+    def t_crit(df: int) -> float:
+        return _T.get(df, 2.0)
+
+
+def ci(values: pd.Series) -> tuple[float, float, float]:
+    n = len(values)
+    mean = float(values.mean())
+    if n < 3:
+        return mean, mean, mean
+    half = t_crit(n - 1) * float(values.std(ddof=1)) / np.sqrt(n)
+    return mean, mean - half, mean + half
+
+
+def paired_rows(d: pd.DataFrame) -> list[dict]:
+    rows = []
+    for (scenario, route), group in d.groupby(["scenario", "route_id"]):
+        fixed = group[group.controller == "fixed"].set_index("seed")
+        for controller in sorted(set(group.controller) - {"fixed"}):
+            other = group[group.controller == controller].set_index("seed")
+            seeds = sorted(set(fixed.index) & set(other.index))
+            if len(seeds) < 3:
+                continue
+            f, c = fixed.loc[seeds], other.loc[seeds]
+
+            def pct(col: str) -> pd.Series:
+                base = f[col].replace(0, np.nan)
+                return (100 * (c[col] - f[col]) / base).dropna()
+
+            t_mean, t_lo, t_hi = ci(pct("ambulance_travel_time_s"))
+            v_mean, v_lo, v_hi = ci(pct("civilian_mean_time_loss_s"))
+            rows.append({
+                "scenario": scenario,
+                "route": int(route),
+                "controller": controller,
+                "n": len(seeds),
+                "amb_time_fixed_s": round(float(f.ambulance_travel_time_s.mean()), 1),
+                "amb_time_ctl_s": round(float(c.ambulance_travel_time_s.mean()), 1),
+                "amb_time_fixed_median_s": round(float(f.ambulance_travel_time_s.median()), 1),
+                "amb_time_ctl_median_s": round(float(c.ambulance_travel_time_s.median()), 1),
+                "time_pct": round(t_mean, 1), "time_lo": round(t_lo, 1), "time_hi": round(t_hi, 1),
+                "time_pct_median": round(float(pct("ambulance_travel_time_s").median()), 1),
+                "stops_fixed": round(float(f.ambulance_stops.mean()), 2),
+                "stops_ctl": round(float(c.ambulance_stops.mean()), 2),
+                "civ_fixed_s": round(float(f.civilian_mean_time_loss_s.mean()), 1),
+                "civ_ctl_s": round(float(c.civilian_mean_time_loss_s.mean()), 1),
+                "civ_pct": round(v_mean, 1), "civ_lo": round(v_lo, 1), "civ_hi": round(v_hi, 1),
+                "red_entries": int(c.ambulance_red_entries.sum()),
+            })
+    return rows
+
+
+def replay_listing() -> list[dict]:
+    items = []
+    for path in sorted(REPLAYS.glob("*.json")):
+        if path.name == "index.json":
+            continue
+        try:
+            header = json.loads(path.read_text(encoding="utf-8")).get("header", {})
+        except ValueError:
+            continue
+        if not header.get("scenario") or not header.get("controller"):
+            continue
+        items.append({
+            "id": path.stem, "area": header.get("area"), "scenario": header["scenario"],
+            "controller": header["controller"], "seed": header.get("seed"),
+            "route_id": header.get("route_id"), "size_kb": round(path.stat().st_size / 1024),
+        })
+    return items
+
+
+def main() -> None:
+    d = pd.read_csv(RUNS)
+    d = d[(d.status == "success") & d.seed.isin(EVAL_SEEDS)]
+    if "run_id" in d.columns:
+        d = d.drop_duplicates("run_id", keep="last")
+    for col in ("ambulance_travel_time_s", "ambulance_stops", "civilian_mean_time_loss_s", "ambulance_red_entries"):
+        d[col] = pd.to_numeric(d[col], errors="coerce")
+    d = d.dropna(subset=["ambulance_travel_time_s", "civilian_mean_time_loss_s"])
+
+    payload = {
+        "generated": date.today().isoformat(),
+        "evaluation_seeds": "6-15",
+        "runs_used": int(len(d)),
+        "red_entries_total": int(d.ambulance_red_entries.fillna(0).sum()),
+        "rows": paired_rows(d),
+    }
+    OUT_RESULTS.write_text(json.dumps(payload, indent=1), encoding="utf-8")
+
+    FRONT.mkdir(parents=True, exist_ok=True)
+    (FRONT / "replays").mkdir(exist_ok=True)
+    shutil.copy2(OUT_RESULTS, FRONT / "web_results.json")
+    listing = replay_listing()
+    for item in listing:
+        shutil.copy2(REPLAYS / f"{item['id']}.json", FRONT / "replays" / f"{item['id']}.json")
+    (FRONT / "replays" / "list.json").write_text(json.dumps(listing), encoding="utf-8")
+    print(f"web_results.json: {len(payload['rows'])} comparison rows from {len(d)} runs")
+    print(f"replays copied: {len(listing)}")
+    print(f"red entries in all evaluation runs: {payload['red_entries_total']}")
+
+
+if __name__ == "__main__":
+    main()

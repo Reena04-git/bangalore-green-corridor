@@ -1,0 +1,29 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  api-and-frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install API dependencies
+        run: pip install -r backend/requirements-api.txt pytest httpx
+      - name: API tests
+        env:
+          PYTHONPATH: .
+        run: pytest -q backend/tests/test_api.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Frontend logic tests and syntax check
+        run: |
+          node frontend/test_logic.js
+          node --check frontend/app.js
+      - name: Docker image builds
+        run: docker build -t green-corridor-api .

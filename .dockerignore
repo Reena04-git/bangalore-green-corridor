@@ -1,0 +1,15 @@
+.git
+.venv
+**/__pycache__
+areas
+analysis
+backend/src
+backend/app
+backend/tests
+backend/experiments
+results/simulations
+results/runs.csv
+results/runs.jsonl
+frontend
+docs
+*.log

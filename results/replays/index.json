@@ -1,0 +1,74 @@
+[
+  {
+    "ambulance_stops": 3,
+    "ambulance_time_s": 702.0,
+    "area": "Whitefield",
+    "civilian_loss_s": 218.33540280857352,
+    "controller": "fixed",
+    "file": "whitefield_congested_fixed_seed7_route1.json",
+    "route": 1,
+    "scenario": "congested",
+    "seed": 7,
+    "size_kb": 537.0
+  },
+  {
+    "ambulance_stops": 2,
+    "ambulance_time_s": 527.0,
+    "area": "Whitefield",
+    "civilian_loss_s": 210.1957427937916,
+    "controller": "full",
+    "file": "whitefield_congested_full_seed7_route1.json",
+    "route": 1,
+    "scenario": "congested",
+    "seed": 7,
+    "size_kb": 412.1
+  },
+  {
+    "ambulance_stops": 3,
+    "ambulance_time_s": 696.0,
+    "area": "Whitefield",
+    "civilian_loss_s": 98.51969298245614,
+    "controller": "fixed",
+    "file": "whitefield_offpeak_fixed_seed7_route1.json",
+    "route": 1,
+    "scenario": "offpeak",
+    "seed": 7,
+    "size_kb": 460.7
+  },
+  {
+    "ambulance_stops": 2,
+    "ambulance_time_s": 605.0,
+    "area": "Whitefield",
+    "civilian_loss_s": 93.05837719298246,
+    "controller": "full",
+    "file": "whitefield_offpeak_full_seed7_route1.json",
+    "route": 1,
+    "scenario": "offpeak",
+    "seed": 7,
+    "size_kb": 404.6
+  },
+  {
+    "ambulance_stops": 3,
+    "ambulance_time_s": 699.0,
+    "area": "Whitefield",
+    "civilian_loss_s": 138.06750465549348,
+    "controller": "fixed",
+    "file": "whitefield_peak_fixed_seed7_route1.json",
+    "route": 1,
+    "scenario": "peak",
+    "seed": 7,
+    "size_kb": 511.6
+  },
+  {
+    "ambulance_stops": 1,
+    "ambulance_time_s": 530.0,
+    "area": "Whitefield",
+    "civilian_loss_s": 132.89274674115455,
+    "controller": "full",
+    "file": "whitefield_peak_full_seed7_route1.json",
+    "route": 1,
+    "scenario": "peak",
+    "seed": 7,
+    "size_kb": 396.2
+  }
+]

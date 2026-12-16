@@ -232,3 +232,5 @@ backend/network/whitefield/demand/
 
 # Ignore generated simulation run folders (final summaries already staged)
 results/simulations/*/
+backend/.venv/
+areas/whitefield/demand/
