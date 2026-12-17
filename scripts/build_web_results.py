@@ -85,6 +85,34 @@ def paired_rows(d: pd.DataFrame) -> list[dict]:
     return rows
 
 
+def junction_queues(d: pd.DataFrame) -> dict:
+    """Mean and maximum queue per junction agent, averaged over evaluation seeds (route 1)."""
+    if "queue_length_by_agent" not in d.columns:
+        return {}
+    out: dict = {}
+    for (scenario, controller), group in d[d.route_id == 1].groupby(["scenario", "controller"]):
+        acc: dict = {}
+        for raw in group.queue_length_by_agent.dropna():
+            try:
+                queues = json.loads(raw)
+            except ValueError:
+                continue
+            for agent, metric in queues.items():
+                slot = acc.setdefault(agent, {"mean": [], "max": []})
+                if metric.get("mean") is not None:
+                    slot["mean"].append(float(metric["mean"]))
+                if metric.get("max") is not None:
+                    slot["max"].append(float(metric["max"]))
+        out.setdefault(scenario, {})[controller] = {
+            agent: {
+                "mean_queue": round(float(np.mean(v["mean"])), 2) if v["mean"] else None,
+                "max_queue": round(float(np.mean(v["max"])), 1) if v["max"] else None,
+            }
+            for agent, v in sorted(acc.items())
+        }
+    return out
+
+
 def replay_listing() -> list[dict]:
     items = []
     for path in sorted(REPLAYS.glob("*.json")):
@@ -119,6 +147,7 @@ def main() -> None:
         "runs_used": int(len(d)),
         "red_entries_total": int(d.ambulance_red_entries.fillna(0).sum()),
         "rows": paired_rows(d),
+        "junction_queues": junction_queues(d),
     }
     OUT_RESULTS.write_text(json.dumps(payload, indent=1), encoding="utf-8")
 

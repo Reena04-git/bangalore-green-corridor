@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Bangalore Green Corridor: multi-agent emergency traffic signals</title>
+<title>Multi-Agent Traffic Signal Management with Emergency Green Corridors, Bengaluru</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Multi-agent traffic signal control that clears a green corridor for ambulances, simulated on a real Whitefield, Bengaluru road network.">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
@@ -45,8 +45,14 @@
   .stats span { display: block; font-size: 11px; color: var(--muted); }
   .stats b { font-size: 14px; }
   .modes { min-height: 26px; margin-bottom: 6px; }
+  .driver { border-radius: 8px; padding: 8px 10px; margin: 6px 0; font-size: 13.5px; border: 1px solid var(--line); background: var(--bg); }
+  .driver.ok { border-color: var(--good); } .driver.warn { border-color: #e0a800; } .driver.idle { color: var(--muted); }
+  .report { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; }
+  .report h3 { margin: 0 0 6px; font-size: 15px; }
+  .report table { font-size: 13.5px; } .report td, .report th { padding: 5px 10px; }
   .chip { display: inline-block; font-size: 12px; padding: 2px 9px; border-radius: 999px; border: 2px solid var(--c); margin: 0 4px 4px 0; }
-  ul.events { margin: 0; padding-left: 18px; font-size: 13px; min-height: 90px; }
+  ul.events { margin: 0; padding-left: 18px; font-size: 13px; min-height: 110px; }
+  ul.events li { margin-bottom: 4px; }
   .muted { color: var(--muted); }
   .legend { font-size: 12.5px; color: var(--muted); margin-top: 12px; }
   .legend i { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin: 0 4px 0 10px; vertical-align: -1px; }
@@ -73,8 +79,8 @@
 </head>
 <body>
 <header>
-  <h1>Bangalore Green Corridor</h1>
-  <p>Each traffic signal is an agent. Together they clear a path for an ambulance, then restore normal flow.</p>
+  <h1>Multi-Agent Traffic Signal Management</h1>
+  <p>Emergency green corridors for ambulances in Whitefield, Bengaluru. Each traffic signal is an agent: together they clear a path, then restore normal flow.</p>
   <span id="source" data-kind="static">Data source: loading…</span>
 </header>
 <nav>
@@ -94,12 +100,14 @@
       <span id="clock">0 / 0 s</span>
     </div>
     <div id="banner" hidden></div>
+    <div id="report" class="report" hidden></div>
     <div id="compare-msg"></div>
     <div class="grid">
       <div class="panel">
         <h2>Baseline: fixed-time signals</h2>
         <div id="fixed-map" class="map"></div>
         <div class="stats" id="fixed-stats"></div>
+        <div class="driver idle" id="fixed-driver"></div>
         <div class="modes" id="fixed-modes"></div>
         <ul class="events" id="fixed-events"></ul>
       </div>
@@ -107,13 +115,14 @@
         <h2>Multi-agent green corridor</h2>
         <div id="full-map" class="map"></div>
         <div class="stats" id="full-stats"></div>
+        <div class="driver idle" id="full-driver"></div>
         <div class="modes" id="full-modes"></div>
         <ul class="events" id="full-events"></ul>
       </div>
     </div>
     <p class="legend">
       Junction fill = signal on the ambulance's approach:
-      <i style="background:#1f9d55"></i>green <i style="background:#e0a800"></i>yellow <i style="background:#d64545"></i>red <i style="background:#9ca3af"></i>grey = no ambulance on the road.
+      <i style="background:#1f9d55"></i>green <i style="background:#e0a800"></i>yellow <i style="background:#d64545"></i>red, <i style="background:#9ca3af"></i>grey when no ambulance is on the road.
       Junction ring = agent mode:
       <i style="background:#6b7280"></i>normal <i style="background:#7c3aed"></i>emergency <i style="background:#ea7c1a"></i>recovery.
       Both maps replay the same traffic and the same ambulance departure; only the signal control differs.
@@ -153,6 +162,12 @@
         <li>Evaluation used 10 held-out random seeds (6 to 15). Parameters were chosen on separate tuning seeds (1 to 5). Results are paired by seed against the fixed-time baseline.</li>
         <li>This site replays recorded simulation runs. The simulations themselves run offline; the API only serves their results.</li>
       </ul>
+      <h2>Safety design</h2>
+      <ul>
+        <li>Signal changes always pass through the program's yellow and all-red clearance; conflicting greens are never produced, and a junction is never switched before its minimum green has run.</li>
+        <li>If agent messages are lost, each junction falls back to detecting the ambulance itself within 150 m (tested with 30% and 100% message loss).</li>
+        <li>Every emergency state has a time limit (maximum hold, arrival timeout), so a junction can never stay in emergency mode indefinitely, and it always returns to its normal plan.</li>
+      </ul>
       <h2>Assumptions and limitations</h2>
       <ul>
         <li>Traffic demand is synthetic (seeded flows of cars, two-wheelers, buses and auto-rickshaws); it is not measured Bengaluru traffic, so results show the effect of the method, not a forecast for the real city.</li>
@@ -161,6 +176,13 @@
         <li>Signals alone cannot remove delay caused by queued vehicles ahead of the ambulance, which limits the achievable improvement on congested routes.</li>
         <li>A simple local adaptive controller (max-pressure) was also implemented and tuned; it did not beat the fixed-time baseline on this network, so the emergency system is built on the fixed plans.</li>
         <li>The pipeline is configured per area (<code>areas/&lt;name&gt;/</code>); Whitefield is the area evaluated here.</li>
+      </ul>
+      <h2>Future work</h2>
+      <ul>
+        <li>Hardware-in-the-loop: an ESP32 on the ambulance sending GPS over MQTT, and microcontroller junction nodes, using the same message format as the simulation, with authenticated messages.</li>
+        <li>Realistic ambulance data: GPS noise, communication delay and route changes; many more routes and seeds.</li>
+        <li>Predictive routing (choose the route with the lowest expected delay under signal control), severity-based priority for several emergency vehicles, and an impact-aware optimiser.</li>
+        <li>A dispatcher console that starts live simulations.</li>
       </ul>
     </div>
   </section>

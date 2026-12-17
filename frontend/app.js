@@ -1,4 +1,4 @@
-/* global L, groupReplays, frameAt, derive, lerp, pctText, SCENARIO_LABEL, VARIANT_LABEL, ROUTE_LABEL */
+/* global L, groupReplays, frameAt, derive, lerp, pctText, whyText, eventStats, crossings, progressByFrame, nextCrossing, driverMessage, SCENARIO_LABEL, VARIANT_LABEL, ROUTE_LABEL */
 const CFG = window.APP_CONFIG || {};
 const API = (CFG.API_URL || "").replace(/\/$/, "");
 const TIMEOUT = CFG.API_TIMEOUT_MS || 8000;
@@ -60,6 +60,8 @@ function setReplay(panel, rep) {
   panel.amb = null;
   const header = rep.header || {};
   const route = (header.ambulance_route || []).map(p => [p[0], p[1]]);
+  panel.cross = crossings(route, header.agents || []);
+  panel.prog = progressByFrame(route, rep.frames);
   if (route.length) {
     panel.route = L.polyline(route, { color: "#2563eb", weight: 4, opacity: 0.55 }).addTo(panel.map);
     panel.hospital = L.marker(route[route.length - 1], {
@@ -87,12 +89,13 @@ function renderPanel(panel, rel) {
     const marker = panel.markers[id];
     if (!marker) continue;
     const mode = state.mode || "NORMAL";
-        marker.setStyle({
+    marker.setStyle({
       color: MODE_COLOR[mode] || MODE_COLOR.NORMAL,
       weight: mode === "NORMAL" ? 2 : 5,
       fillColor: f.ambulance ? (SIGNAL_COLOR[state.signal] || "#9ca3af") : "#9ca3af"
     });
-    marker.setTooltipContent(`${id} · ${mode} · signal ${f.ambulance ? (state.signal ?? "?") : "no ambulance"}`); if (mode !== "NORMAL") modeChips.push(`<span class="chip" style="--c:${MODE_COLOR[mode]}">${esc(id)} ${esc(mode.toLowerCase())}</span>`);
+    marker.setTooltipContent(`${id} · ${mode} · signal ${f.ambulance ? (state.signal ?? "?") : "n/a"}`);
+    if (mode !== "NORMAL") modeChips.push(`<span class="chip" style="--c:${MODE_COLOR[mode]}">${esc(id)} ${esc(mode.toLowerCase())}</span>`);
   }
 
   panel.vehicles.clearLayers();
@@ -133,8 +136,30 @@ function renderPanel(panel, rel) {
 
   const events = (panel.rep.events || []).filter(e => e.t - panel.info.t0 <= rel).slice(-5).reverse();
   $(`#${panel.prefix}-events`).innerHTML = events.length
-    ? events.map(e => `<li><span class="muted">+${(e.t - panel.info.t0).toFixed(0)} s</span> ${esc(e.agent)} ${esc(e.from_mode)} → ${esc(e.to_mode)} <span class="muted">(${esc(String(e.reason).replace(/_/g, " "))})</span></li>`).join("")
+    ? events.map(e => `<li title="${esc(e.reason)}"><span class="muted">+${(e.t - panel.info.t0).toFixed(0)} s</span> <b>${esc(e.agent)}</b> ${esc(e.from_mode)} → ${esc(e.to_mode)}<br><span class="muted">Why: ${esc(whyText(e.reason))}</span></li>`).join("")
     : '<li class="muted">No signal preemption events yet</li>';
+
+  const driver = $(`#${panel.prefix}-driver`);
+  if (panel.prefix === "fixed") {
+    driver.className = "driver idle";
+    driver.textContent = "Driver view: fixed-time signals give no advance clearance, so the ambulance waits at red.";
+  } else {
+    const idx = panel.prog ? panel.prog[i] : null;
+    let message = { level: "idle", text: "Driver view: waiting for dispatch" };
+    if (f.ambulance && idx != null) {
+      const crossing = nextCrossing(panel.cross, idx);
+      if (!crossing) message = { level: "ok", text: "Driver view: no more controlled junctions, destination ahead" };
+      else {
+        const eta = f.ambulance.eta_to_next_agent_s;
+        message = driverMessage(crossing.agent, (f.agents || {})[crossing.agent], eta);
+        message.text = "Driver view: " + message.text;
+      }
+    } else if (!f.ambulance && rel > 5) {
+      message = { level: "ok", text: "Driver view: arrived at the hospital" };
+    }
+    driver.className = "driver " + message.level;
+    driver.textContent = message.text;
+  }
 }
 
 const player = { panels: {}, tRel: 0, max: 0, speed: 2, timer: null, groups: [] };
@@ -173,6 +198,30 @@ function showBanner() {
     `(<b>${pctText(change)}</b> trip time). Averages over 10 seeds are on the Results tab.`;
 }
 
+function showReport() {
+  const a = player.panels.fixed.info, b = player.panels.full.info;
+  const es = eventStats(player.panels.full.rep.events);
+  const el = $("#report");
+  const n0 = v => (v == null ? "n/a" : Number(v).toFixed(0));
+  const n1 = v => (v == null ? "n/a" : Number(v).toFixed(1));
+  const saved = a.trip != null && b.trip != null ? `${(a.trip - b.trip).toFixed(0)} s (${pctText(100 * (b.trip - a.trip) / a.trip)})` : "n/a";
+  const rows = [
+    ["Ambulance trip time (s)", n0(a.trip), n0(b.trip), `saved ${saved}`],
+    ["Stops at signals", n0(a.stops), n0(b.stops), a.stops != null && b.stops != null ? `${a.stops - b.stops} avoided` : ""],
+    ["Red lights run", n0(a.redEntries), n0(b.redEntries), "must be 0"],
+    ["Junctions pre-cleared", "none", n0(es.junctions), ""],
+    ["Average time a junction was held (s)", "n/a", n1(es.meanHold), "emergency mode"],
+    ["Average recovery time (s)", "n/a", n1(es.meanRecovery), "back to normal plan"]
+  ];
+  if (a.civilianLoss != null && b.civilianLoss != null) {
+    rows.push(["Other traffic: mean time lost (s)", n0(a.civilianLoss), n0(b.civilianLoss), "delay to other vehicles"]);
+  }
+  el.hidden = false;
+  el.innerHTML = '<h3>Trip report (this replay)</h3><table><thead><tr><th></th><th>Fixed signals</th><th>Green corridor</th><th></th></tr></thead><tbody>' +
+    rows.map(r => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td><b>${esc(r[2])}</b></td><td class="muted">${esc(r[3])}</td></tr>`).join("") +
+    '</tbody></table><p class="note">One seed only. Delay to other traffic, averaged over 10 seeds, is on the Results tab.</p>';
+}
+
 async function loadGroup(group) {
   pause();
   $("#compare-msg").textContent = "Loading replays…";
@@ -188,6 +237,7 @@ async function loadGroup(group) {
     $("#slider").max = player.max;
     $("#compare-msg").textContent = "";
     showBanner();
+    showReport();
     updatePlayer();
     Object.values(player.panels).forEach(p => p.map.invalidateSize());
   } catch (err) {
