@@ -1,5 +1,9 @@
 const assert = require("assert");
-const { groupReplays, frameAt, derive, pctText, whyText, eventStats, crossings, progressByFrame, nextCrossing, driverMessage } = require("./logic.js");
+const { groupReplays, frameAt, derive, pctText, whyText, eventStats, crossings,
+        progressByFrame, nextCrossing, driverMessage, kpiRows, lastAmbulanceFrame,
+        dispatchGroups, agentTimeline,
+        tmControllerRows, modeTimeBreakdown,
+        auditRows, filterAudit, auditToCsv } = require("./logic.js");
 
 const list = [
   { id: "a", scenario: "peak", controller: "fixed", seed: 7, route_id: 1 },
@@ -78,4 +82,236 @@ assert.strictEqual(driverMessage("A07", { mode: "EMERGENCY", signal: "G" }, 12).
 assert.ok(driverMessage("A07", { mode: "EMERGENCY", signal: "G" }, 12).text.includes("12 s"));
 assert.strictEqual(driverMessage("A07", { mode: "EMERGENCY", signal: "r" }, null).level, "warn");
 assert.strictEqual(driverMessage("A07", { mode: "NORMAL", signal: "r" }, null).level, "idle");
+
+// --- kpiRows
+const mockWebResults = {
+  rows: [
+    { scenario: "offpeak", route: 1, controller: "full", n: 10,
+      time_pct: -15.9, time_lo: -20.3, time_hi: -11.5,
+      amb_time_fixed_s: 671.8, amb_time_ctl_s: 565.0,
+      stops_fixed: 3.0, stops_ctl: 1.7, civ_pct: -2.7,
+      civ_fixed_s: 148.4, civ_ctl_s: 144.6 },
+    { scenario: "peak",    route: 1, controller: "full", n: 10,
+      time_pct: -22.7, time_lo: -29.9, time_hi: -15.5,
+      amb_time_fixed_s: 718.7, amb_time_ctl_s: 548.5,
+      stops_fixed: 3.5, stops_ctl: 1.1, civ_pct: -3.5,
+      civ_fixed_s: 260.5, civ_ctl_s: 252.1 },
+    // congested intentionally missing to test null fallback
+    // route=2 row should be ignored
+    { scenario: "offpeak", route: 2, controller: "full", n: 5,
+      time_pct: -5.0, time_lo: -8.0, time_hi: -2.0,
+      amb_time_fixed_s: 400.0, amb_time_ctl_s: 380.0,
+      stops_fixed: 2.0, stops_ctl: 1.0, civ_pct: -1.0,
+      civ_fixed_s: 100.0, civ_ctl_s: 99.0 },
+  ]
+};
+const kpi = kpiRows(mockWebResults);
+// Returns one row per scenario in SCENARIO_ORDER
+assert.strictEqual(kpi.length, 3);
+assert.deepStrictEqual(kpi.map(r => r.scenario), ["offpeak", "peak", "congested"]);
+// offpeak values present
+assert.strictEqual(kpi[0].time_pct, -15.9);
+assert.strictEqual(kpi[0].n, 10);
+assert.strictEqual(kpi[0].amb_fixed_s, 671.8);
+// peak values present
+assert.strictEqual(kpi[1].time_pct, -22.7);
+// congested missing → all nulls
+assert.strictEqual(kpi[2].time_pct, null);
+assert.strictEqual(kpi[2].n, null);
+// route-2 row is ignored (offpeak route-1 is used, not route-2)
+assert.strictEqual(kpi[0].amb_fixed_s, 671.8); // route 1 value, not 400.0
+// empty / null input
+const kpiEmpty = kpiRows({});
+assert.strictEqual(kpiEmpty.length, 3);
+assert.ok(kpiEmpty.every(r => r.time_pct === null));
+const kpiNull = kpiRows(null);
+assert.strictEqual(kpiNull.length, 3);
+
+// --- lastAmbulanceFrame
+const framesWithAmb = [
+  { t: 1, ambulance: null },
+  { t: 2, ambulance: { lat: 12.9, lon: 77.7 } },
+  { t: 3, ambulance: null }
+];
+assert.strictEqual(lastAmbulanceFrame(framesWithAmb).t, 2);
+// No ambulance frames → last frame
+const framesNoAmb = [{ t: 1, ambulance: null }, { t: 2, ambulance: null }];
+assert.strictEqual(lastAmbulanceFrame(framesNoAmb).t, 2);
+// Empty → null
+assert.strictEqual(lastAmbulanceFrame([]), null);
+assert.strictEqual(lastAmbulanceFrame(null), null);
+
+// --- dispatchGroups
+const mockList = [
+  { id: "r1_fixed", scenario: "offpeak", controller: "fixed", seed: 7, route_id: 1 },
+  { id: "r1_full",  scenario: "offpeak", controller: "full",  seed: 7, route_id: 1 },
+  { id: "r1p_fixed",scenario: "peak",   controller: "fixed", seed: 7, route_id: 1 },
+  { id: "r1p_full", scenario: "peak",   controller: "full",  seed: 7, route_id: 1 },
+  { id: "r2_fixed", scenario: "peak",   controller: "fixed", seed: 7, route_id: 2 },
+  { id: "r2_full",  scenario: "peak",   controller: "full",  seed: 7, route_id: 2 },
+  // route 3 fixed only — should be excluded from pairs
+  { id: "r3_fixed", scenario: "peak",   controller: "fixed", seed: 7, route_id: 3 },
+  // unpaired item
+  { id: "r4_full",  scenario: "peak",   controller: "full",  seed: 7, route_id: 4 },
+];
+const dg = dispatchGroups(mockList);
+// Routes 1 and 2 have full pairs; route 3 and 4 do not
+assert.deepStrictEqual(dg.map(r => r.route_id), [1, 2]);
+// Route 1 has 2 pairs (offpeak, peak)
+assert.strictEqual(dg[0].pairs.length, 2);
+assert.strictEqual(dg[0].pairs[0].scenario, "offpeak"); // SCENARIO_ORDER: offpeak first
+assert.strictEqual(dg[0].pairs[0].fixed,  "r1_fixed");
+assert.strictEqual(dg[0].pairs[0].full,   "r1_full");
+// Route 2 has 1 pair
+assert.strictEqual(dg[1].pairs.length, 1);
+assert.strictEqual(dg[1].pairs[0].scenario, "peak");
+// empty list
+assert.deepStrictEqual(dispatchGroups([]), []);
+assert.deepStrictEqual(dispatchGroups(null), []);
+
+// --- agentTimeline
+const evFull = [
+  { t: 906,  agent: "A04", from_mode: "NORMAL",    to_mode: "EMERGENCY", reason: "local_detection" },
+  { t: 925,  agent: "A04", from_mode: "EMERGENCY", to_mode: "RECOVERY",  reason: "ambulance_passed_stop_line" },
+  { t: 925,  agent: "A04", from_mode: "RECOVERY",  to_mode: "NORMAL",    reason: "recovery_complete" },
+  { t: 1009, agent: "A05", from_mode: "NORMAL",    to_mode: "EMERGENCY", reason: "local_detection" },
+  { t: 1033, agent: "A05", from_mode: "EMERGENCY", to_mode: "RECOVERY",  reason: "ambulance_passed_stop_line" },
+  // A05 recovery left open
+];
+const tl = agentTimeline(evFull, 906, 1100);
+// A04 appears first (earlier activation), A05 second
+assert.strictEqual(tl.length, 2);
+assert.strictEqual(tl[0].agent, "A04");
+assert.strictEqual(tl[1].agent, "A05");
+// A04: 1 EMERGENCY seg + 1 RECOVERY seg
+const a04 = tl[0].segs;
+assert.strictEqual(a04.length, 2);
+assert.strictEqual(a04[0].type, "EMERGENCY");
+assert.strictEqual(a04[0].start, 906);
+assert.strictEqual(a04[0].end, 925);
+assert.strictEqual(a04[1].type, "RECOVERY");
+assert.strictEqual(a04[1].start, 925);
+assert.strictEqual(a04[1].end, 925);
+// A05: 1 EMERGENCY seg + 1 open RECOVERY (closed at tEnd)
+const a05 = tl[1].segs;
+assert.strictEqual(a05.length, 2);
+assert.strictEqual(a05[0].type, "EMERGENCY");
+assert.strictEqual(a05[0].start, 1009);
+assert.strictEqual(a05[0].end,   1033);
+assert.strictEqual(a05[1].type, "RECOVERY");
+assert.strictEqual(a05[1].start, 1033);
+assert.strictEqual(a05[1].end,   1100); // closed at tEnd
+// Empty events
+const tlEmpty = agentTimeline([], 900, 1000);
+assert.deepStrictEqual(tlEmpty, []);
+const tlNull = agentTimeline(null, 900, 1000);
+assert.deepStrictEqual(tlNull, []);
+
+// --- tmControllerRows
+const mockWR2 = {
+  rows: [
+    { scenario: "peak", route: 1, controller: "adaptive", n: 9,
+      amb_time_fixed_s: 723.7, amb_time_ctl_s: 684.2, time_pct: -4.3, time_lo: -14.2, time_hi: 5.5,
+      stops_fixed: 3.56, stops_ctl: 4.0, civ_fixed_s: 249.9, civ_ctl_s: 265.9, civ_pct: 6.8 },
+    { scenario: "peak", route: 1, controller: "full", n: 10,
+      amb_time_fixed_s: 718.7, amb_time_ctl_s: 548.5, time_pct: -22.7, time_lo: -29.9, time_hi: -15.5,
+      stops_fixed: 3.5, stops_ctl: 1.1, civ_fixed_s: 260.5, civ_ctl_s: 252.1, civ_pct: -3.5 },
+    // offpeak full — should be excluded when scenario="peak"
+    { scenario: "offpeak", route: 1, controller: "full", n: 10,
+      amb_time_fixed_s: 671.8, amb_time_ctl_s: 565.0, time_pct: -15.9, time_lo: -20.3, time_hi: -11.5,
+      stops_fixed: 3.0, stops_ctl: 1.7, civ_fixed_s: 148.4, civ_ctl_s: 144.6, civ_pct: -2.7 },
+    // ablation variant — should be excluded (not adaptive/full)
+    { scenario: "peak", route: 1, controller: "full_loss100", n: 10,
+      amb_time_fixed_s: 718.7, amb_time_ctl_s: 632.1, time_pct: -11.2, time_lo: -17.8, time_hi: -4.7,
+      stops_fixed: 3.5, stops_ctl: 3.0, civ_fixed_s: 260.5, civ_ctl_s: 253.3, civ_pct: -3.1 },
+  ]
+};
+const tcr = tmControllerRows(mockWR2, "peak");
+// Only adaptive and full for peak; order: adaptive first, full second
+assert.strictEqual(tcr.length, 2);
+assert.strictEqual(tcr[0].controller, "adaptive");
+assert.strictEqual(tcr[1].controller, "full");
+assert.strictEqual(tcr[0].time_pct, -4.3);
+assert.strictEqual(tcr[1].amb_ctl_s, 548.5);
+// offpeak rows excluded
+assert.ok(tcr.every(r => r.amb_fixed_s !== 671.8));
+// missing scenario returns empty
+assert.deepStrictEqual(tmControllerRows(mockWR2, "congested"), []);
+// null input
+assert.deepStrictEqual(tmControllerRows(null, "peak"), []);
+
+// --- modeTimeBreakdown
+const tmFrames = [
+  { t: 100 }, { t: 200 }, { t: 300 },  // window = 200 s
+];
+const tmEvents = [
+  { t: 120, agent: "A04", from_mode: "NORMAL",    to_mode: "EMERGENCY" },
+  { t: 150, agent: "A04", from_mode: "EMERGENCY", to_mode: "RECOVERY"  },
+  { t: 180, agent: "A04", from_mode: "RECOVERY",  to_mode: "NORMAL"    },
+];
+const mtb = modeTimeBreakdown(tmEvents, tmFrames, ["A04", "A05"]);
+// A04: normal 20s (100→120), emergency 30s (120→150), recovery 30s (150→180), normal 120s (180→300)
+assert.strictEqual(mtb.agents["A04"].normal_s,    140); // 20 + 120
+assert.strictEqual(mtb.agents["A04"].emergency_s,  30);
+assert.strictEqual(mtb.agents["A04"].recovery_s,   30);
+assert.strictEqual(mtb.agents["A04"].transitions,   3);
+// A05: all NORMAL (no events)
+assert.strictEqual(mtb.agents["A05"].normal_s,    200);
+assert.strictEqual(mtb.agents["A05"].emergency_s,   0);
+// aggregate
+assert.strictEqual(mtb.aggregate.total_s,         400); // 200s × 2 agents
+assert.strictEqual(mtb.aggregate.emergency_s,      30);
+// empty frames
+const mtbEmpty = modeTimeBreakdown([], [], []);
+assert.strictEqual(mtbEmpty.aggregate.total_s, 0);
+
+// --- auditRows
+const rawEvents = [
+  { t: 906,  agent: "A04", from_mode: "NORMAL",    to_mode: "EMERGENCY", reason: "local_detection" },
+  { t: 925,  agent: "A04", from_mode: "EMERGENCY", to_mode: "RECOVERY",  reason: "ambulance_passed_stop_line" },
+  { t: 940,  agent: "A04", from_mode: "RECOVERY",  to_mode: "NORMAL",    reason: "recovery_complete" },
+];
+const ar = auditRows(rawEvents);
+assert.strictEqual(ar.length, 3);
+assert.strictEqual(ar[0].t, 906);
+assert.strictEqual(ar[0].agent, "A04");
+assert.strictEqual(ar[0].from_mode, "NORMAL");
+assert.strictEqual(ar[0].to_mode, "EMERGENCY");
+assert.strictEqual(ar[0].reason, "local_detection");
+assert.ok(ar[0].why_text.includes("150 m"));      // whyText passthrough
+assert.ok(ar[1].why_text.includes("stop line"));   // whyText passthrough
+assert.deepStrictEqual(auditRows([]), []);
+assert.deepStrictEqual(auditRows(null), []);
+
+// --- filterAudit
+const fa1 = filterAudit(ar, { agent: "A04" });
+assert.strictEqual(fa1.length, 3);
+const fa2 = filterAudit(ar, { toMode: "EMERGENCY" });
+assert.strictEqual(fa2.length, 1);
+assert.strictEqual(fa2[0].to_mode, "EMERGENCY");
+const fa3 = filterAudit(ar, { agent: "A99" });
+assert.strictEqual(fa3.length, 0);
+const fa4 = filterAudit(ar, { agent: "A04", toMode: "RECOVERY" });
+assert.strictEqual(fa4.length, 1);
+// no filter → all rows
+assert.strictEqual(filterAudit(ar, {}).length, 3);
+assert.strictEqual(filterAudit(ar, null).length, 3);
+
+// --- auditToCsv
+const csv = auditToCsv(ar);
+const csvLines = csv.split("\r\n");
+// Header
+assert.strictEqual(csvLines[0], "Timestamp (s),Agent,From mode,To mode,Reason,Explanation");
+// Data rows
+assert.strictEqual(csvLines.length, 4); // header + 3 rows
+assert.ok(csvLines[1].startsWith("906,A04,NORMAL,EMERGENCY,local_detection"));
+// Empty rows → header only
+const csvEmpty = auditToCsv([]);
+assert.strictEqual(csvEmpty, "Timestamp (s),Agent,From mode,To mode,Reason,Explanation");
+// Values with commas/quotes are wrapped
+const specialRows = auditRows([{ t: 1, agent: "A01", from_mode: "NORMAL", to_mode: "EMERGENCY",
+                                  reason: 'test,reason "quoted"' }]);
+const csvSpecial = auditToCsv(specialRows);
+assert.ok(csvSpecial.includes('"test,reason ""quoted"""'));
+
 console.log("logic tests passed");

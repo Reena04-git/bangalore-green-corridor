@@ -113,6 +113,17 @@ def junction_queues(d: pd.DataFrame) -> dict:
     return out
 
 
+def scenario_run_counts(d: pd.DataFrame) -> dict:
+    """Count evaluation runs per scenario and per (scenario, controller)."""
+    out: dict = {}
+    for scenario, group in d.groupby("scenario"):
+        by_ctrl: dict = {}
+        for ctrl, cg in group.groupby("controller"):
+            by_ctrl[ctrl] = int(len(cg))
+        out[scenario] = {"total": int(len(group)), "by_controller": by_ctrl}
+    return out
+
+
 def replay_listing() -> list[dict]:
     items = []
     for path in sorted(REPLAYS.glob("*.json")):
@@ -148,6 +159,7 @@ def main() -> None:
         "red_entries_total": int(d.ambulance_red_entries.fillna(0).sum()),
         "rows": paired_rows(d),
         "junction_queues": junction_queues(d),
+        "scenario_run_counts": scenario_run_counts(d),
     }
     OUT_RESULTS.write_text(json.dumps(payload, indent=1), encoding="utf-8")
 

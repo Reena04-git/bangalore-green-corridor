@@ -148,6 +148,319 @@ function driverMessage(agentId, state, eta) {
   return { level: "idle", text: `Junction ${agentId} ahead: not yet alerted${tail}` };
 }
 
+// ---- Command Centre: KPI extraction from web_results.json ----
+
+/**
+ * Extract the route-1 / controller-"full" row for each scenario from
+ * web_results.json rows[].  Returns an array of objects, one per scenario,
+ * in SCENARIO_ORDER.  Any missing field is null so callers can show "n/a".
+ *
+ * @param {object} webResults - parsed web_results.json
+ * @returns {Array<{scenario, time_pct, time_lo, time_hi, n,
+ *                  amb_fixed_s, amb_ctl_s, stops_fixed, stops_ctl,
+ *                  civ_pct, civ_fixed_s, civ_ctl_s}>}
+ */
+function kpiRows(webResults) {
+  const rows = (webResults && webResults.rows) || [];
+  return SCENARIO_ORDER.map(sc => {
+    const r = rows.find(x => x.scenario === sc && x.route === 1 && x.controller === "full") || null;
+    if (!r) return { scenario: sc, time_pct: null, time_lo: null, time_hi: null, n: null,
+                     amb_fixed_s: null, amb_ctl_s: null, stops_fixed: null, stops_ctl: null,
+                     civ_pct: null, civ_fixed_s: null, civ_ctl_s: null };
+    return {
+      scenario:    sc,
+      time_pct:    r.time_pct    ?? null,
+      time_lo:     r.time_lo     ?? null,
+      time_hi:     r.time_hi     ?? null,
+      n:           r.n           ?? null,
+      amb_fixed_s: r.amb_time_fixed_s ?? null,
+      amb_ctl_s:   r.amb_time_ctl_s   ?? null,
+      stops_fixed: r.stops_fixed ?? null,
+      stops_ctl:   r.stops_ctl   ?? null,
+      civ_pct:     r.civ_pct     ?? null,
+      civ_fixed_s: r.civ_fixed_s ?? null,
+      civ_ctl_s:   r.civ_ctl_s   ?? null,
+    };
+  });
+}
+
+/**
+ * Return the last frame whose ambulance is non-null, or the last frame overall.
+ * Returns null when frames is empty.
+ *
+ * @param {Array} frames
+ * @returns {object|null}
+ */
+function lastAmbulanceFrame(frames) {
+  if (!frames || !frames.length) return null;
+  for (let i = frames.length - 1; i >= 0; i--) {
+    if (frames[i].ambulance) return frames[i];
+  }
+  return frames[frames.length - 1];
+}
+
+// ---- Dispatch Console helpers ----
+
+/**
+ * From the replay listing, build a route-keyed structure of available fixed+full pairs.
+ * Returns an array of route objects sorted by route_id, each with the available scenario pairs.
+ *
+ * @param {Array} list - replay listing from /api/replays or list.json
+ * @returns {Array<{route_id: number, pairs: Array<{scenario, seed, fixed_id, full_id}>}>}
+ */
+function dispatchGroups(list) {
+  const byRoute = {};
+  for (const e of (list || [])) {
+    const key = `${e.scenario}|${e.seed}`;
+    byRoute[e.route_id] = byRoute[e.route_id] || {};
+    byRoute[e.route_id][key] = byRoute[e.route_id][key] || { scenario: e.scenario, seed: e.seed, route_id: e.route_id };
+    byRoute[e.route_id][key][e.controller] = e.id;
+  }
+  const routes = [];
+  for (const route_id of Object.keys(byRoute).map(Number).sort((a, b) => a - b)) {
+    const pairs = Object.values(byRoute[route_id])
+      .filter(p => p.fixed && p.full)
+      .sort((a, b) => SCENARIO_ORDER.indexOf(a.scenario) - SCENARIO_ORDER.indexOf(b.scenario));
+    if (pairs.length) routes.push({ route_id, pairs });
+  }
+  return routes;
+}
+
+/**
+ * Build per-agent timing segments from mode-transition events.
+ * Returns one entry per agent that entered EMERGENCY, with its segments in chronological order.
+ * Each segment: { type: 'EMERGENCY'|'RECOVERY', start: number, end: number|null }.
+ * end is null when no corresponding exit event exists (e.g. replay ended mid-recovery).
+ *
+ * @param {Array}  events - replay events array (each: {t, agent, from_mode, to_mode, reason})
+ * @param {number} t0     - reference start time (first frame t), used for relative offsets
+ * @param {number} tEnd   - reference end time (last frame t)
+ * @returns {Array<{agent: string, segs: Array<{type, start, end}>}>}
+ */
+function agentTimeline(events, t0, tEnd) {
+  const agentSegs = {}; // agent → [{type, start, end}]
+  const open = {};      // agent → {type, start}
+
+  for (const e of (events || [])) {
+    const { t, agent, to_mode, from_mode } = e;
+    if (to_mode === "EMERGENCY") {
+      // Close any open segment first (shouldn't happen, but be safe)
+      if (open[agent]) {
+        agentSegs[agent] = agentSegs[agent] || [];
+        agentSegs[agent].push({ type: open[agent].type, start: open[agent].start, end: t });
+      }
+      open[agent] = { type: "EMERGENCY", start: t };
+      agentSegs[agent] = agentSegs[agent] || [];
+    } else if (to_mode === "RECOVERY" && from_mode === "EMERGENCY") {
+      if (open[agent] && open[agent].type === "EMERGENCY") {
+        agentSegs[agent].push({ type: "EMERGENCY", start: open[agent].start, end: t });
+      }
+      open[agent] = { type: "RECOVERY", start: t };
+    } else if (to_mode === "NORMAL" && from_mode === "RECOVERY") {
+      if (open[agent] && open[agent].type === "RECOVERY") {
+        agentSegs[agent] = agentSegs[agent] || [];
+        agentSegs[agent].push({ type: "RECOVERY", start: open[agent].start, end: t });
+      }
+      delete open[agent];
+    }
+  }
+
+  // Close any still-open segments at tEnd
+  for (const [agent, seg] of Object.entries(open)) {
+    agentSegs[agent] = agentSegs[agent] || [];
+    agentSegs[agent].push({ type: seg.type, start: seg.start, end: tEnd });
+  }
+
+  // Convert to sorted array; sort agents by their first activation time
+  return Object.entries(agentSegs)
+    .filter(([, segs]) => segs.length > 0)
+    .sort(([, a], [, b]) => (a[0] ? a[0].start : Infinity) - (b[0] ? b[0].start : Infinity))
+    .map(([agent, segs]) => ({ agent, segs }));
+}
+
+// ---- Traffic Management helpers ----
+
+/**
+ * For a given scenario, return route-1 comparison rows for the primary
+ * controllers (fixed baseline, adaptive, full) in display order.
+ * Returns one object per present controller.  `fixed` is included as a
+ * reference row even though it has no paired comparison against itself.
+ *
+ * @param {object} webResults
+ * @param {string} scenario
+ * @returns {Array<{controller, amb_fixed_s, amb_ctl_s, time_pct, time_lo, time_hi,
+ *                  civ_fixed_s, civ_ctl_s, civ_pct, stops_fixed, stops_ctl, n}>}
+ */
+function tmControllerRows(webResults, scenario) {
+  const rows = (webResults && webResults.rows) || [];
+  const sc_rows = rows.filter(r => r.scenario === scenario && r.route === 1);
+  const DISPLAY_ORDER = ["adaptive", "full"];
+  const out = [];
+  for (const ctrl of DISPLAY_ORDER) {
+    const r = sc_rows.find(x => x.controller === ctrl);
+    if (!r) continue;
+    out.push({
+      controller:  ctrl,
+      amb_fixed_s: r.amb_time_fixed_s   ?? null,
+      amb_ctl_s:   r.amb_time_ctl_s     ?? null,
+      time_pct:    r.time_pct           ?? null,
+      time_lo:     r.time_lo            ?? null,
+      time_hi:     r.time_hi            ?? null,
+      civ_fixed_s: r.civ_fixed_s        ?? null,
+      civ_ctl_s:   r.civ_ctl_s          ?? null,
+      civ_pct:     r.civ_pct            ?? null,
+      stops_fixed: r.stops_fixed        ?? null,
+      stops_ctl:   r.stops_ctl          ?? null,
+      n:           r.n                  ?? null,
+    });
+  }
+  return out;
+}
+
+/**
+ * Compute per-agent and aggregate mode-time from replay events and frames.
+ * Uses actual frame timestamps: the recording window is [frames[0].t, frames[last].t].
+ * Agent mode is tracked via events; each agent spends time in NORMAL/EMERGENCY/RECOVERY.
+ *
+ * Returns:
+ *  - agents: Map<agentId, {normal_s, emergency_s, recovery_s, transitions}>
+ *  - aggregate: {total_s, normal_s, emergency_s, recovery_s}
+ *
+ * @param {Array} events  - replay events array
+ * @param {Array} frames  - replay frames array
+ * @param {Array} agentIds - all agent IDs known from header
+ * @returns {{ agents: object, aggregate: object }}
+ */
+function modeTimeBreakdown(events, frames, agentIds) {
+  if (!frames || frames.length < 2) {
+    return { agents: {}, aggregate: { total_s: 0, normal_s: 0, emergency_s: 0, recovery_s: 0 } };
+  }
+  const t0   = frames[0].t;
+  const tEnd = frames[frames.length - 1].t;
+  const totalWindow = tEnd - t0;
+
+  const ids = agentIds && agentIds.length ? agentIds : [];
+  // Build sorted event list per agent
+  const evByAgent = {};
+  for (const id of ids) evByAgent[id] = [];
+  for (const e of (events || [])) {
+    if (!evByAgent[e.agent]) evByAgent[e.agent] = [];
+    evByAgent[e.agent].push(e);
+  }
+
+  const agentOut = {};
+  let agg_normal = 0, agg_emergency = 0, agg_recovery = 0;
+
+  for (const id of ids) {
+    const evs = (evByAgent[id] || []).slice().sort((a, b) => a.t - b.t);
+    let normal_s = 0, emergency_s = 0, recovery_s = 0;
+    let transitions = 0;
+    let cur_mode = "NORMAL";
+    let cur_start = t0;
+
+    for (const e of evs) {
+      const dur = Math.max(0, e.t - cur_start);
+      if      (cur_mode === "NORMAL")    normal_s    += dur;
+      else if (cur_mode === "EMERGENCY") emergency_s += dur;
+      else if (cur_mode === "RECOVERY")  recovery_s  += dur;
+      cur_mode  = e.to_mode;
+      cur_start = e.t;
+      transitions++;
+    }
+    // remainder
+    const rem = Math.max(0, tEnd - cur_start);
+    if      (cur_mode === "NORMAL")    normal_s    += rem;
+    else if (cur_mode === "EMERGENCY") emergency_s += rem;
+    else if (cur_mode === "RECOVERY")  recovery_s  += rem;
+
+    agentOut[id] = {
+      normal_s:    Math.round(normal_s),
+      emergency_s: Math.round(emergency_s),
+      recovery_s:  Math.round(recovery_s),
+      transitions,
+    };
+    agg_normal    += normal_s;
+    agg_emergency += emergency_s;
+    agg_recovery  += recovery_s;
+  }
+
+  const nAgents = ids.length || 1;
+  return {
+    agents: agentOut,
+    aggregate: {
+      total_s:     Math.round(totalWindow * nAgents),
+      normal_s:    Math.round(agg_normal),
+      emergency_s: Math.round(agg_emergency),
+      recovery_s:  Math.round(agg_recovery),
+    },
+  };
+}
+
+// ---- Safety & Audit helpers ----
+
+/**
+ * Convert a replay's events array into flat audit-log rows for display.
+ * Each row: { t, agent, from_mode, to_mode, reason, why_text }
+ *
+ * @param {Array} events  - replay events array
+ * @returns {Array<{t:number, agent:string, from_mode:string, to_mode:string, reason:string, why_text:string}>}
+ */
+function auditRows(events) {
+  return (events || []).map(e => ({
+    t:         e.t,
+    agent:     e.agent      || "",
+    from_mode: e.from_mode  || "",
+    to_mode:   e.to_mode    || "",
+    reason:    e.reason     || "",
+    why_text:  whyText(e.reason || ""),
+  }));
+}
+
+/**
+ * Filter audit rows by optional agent and/or event-type (to_mode).
+ * Pass null/undefined to skip a filter.
+ *
+ * @param {Array}  rows
+ * @param {object} filters  - { agent?: string, toMode?: string }
+ * @returns {Array}
+ */
+function filterAudit(rows, filters) {
+  const { agent, toMode } = filters || {};
+  return (rows || []).filter(r => {
+    if (agent  && r.agent   !== agent)  return false;
+    if (toMode && r.to_mode !== toMode) return false;
+    return true;
+  });
+}
+
+/**
+ * Serialise audit rows to RFC 4180 CSV.
+ * Columns: Timestamp (s), Agent, From mode, To mode, Reason, Explanation
+ * Values containing commas, quotes, or newlines are double-quote-wrapped;
+ * embedded double-quotes are doubled.
+ *
+ * @param {Array} rows  - output of auditRows / filterAudit
+ * @returns {string}    - complete CSV string including header
+ */
+function auditToCsv(rows) {
+  const COLS = ["Timestamp (s)", "Agent", "From mode", "To mode", "Reason", "Explanation"];
+  const csvCell = v => {
+    const s = String(v == null ? "" : v);
+    if (/[,"\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+    return s;
+  };
+  const lines = [COLS.join(",")];
+  for (const r of (rows || [])) {
+    lines.push([r.t, r.agent, r.from_mode, r.to_mode, r.reason, r.why_text].map(csvCell).join(","));
+  }
+  return lines.join("\r\n");
+}
+
 if (typeof module !== "undefined") {
-  module.exports = { groupReplays, frameAt, derive, lerp, pctText, SCENARIO_ORDER, whyText, eventStats, distM, crossings, progressByFrame, nextCrossing, driverMessage };
+  module.exports = { groupReplays, frameAt, derive, lerp, pctText, SCENARIO_ORDER,
+                     whyText, eventStats, distM, crossings, progressByFrame,
+                     nextCrossing, driverMessage, kpiRows, lastAmbulanceFrame,
+                     dispatchGroups, agentTimeline,
+                     tmControllerRows, modeTimeBreakdown,
+                     auditRows, filterAudit, auditToCsv };
 }

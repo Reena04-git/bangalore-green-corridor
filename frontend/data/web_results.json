@@ -1,5 +1,5 @@
 {
- "generated": "2026-12-17",
+ "generated": "2026-12-18",
  "evaluation_seeds": "6-15",
  "runs_used": 179,
  "red_entries_total": 0,
@@ -772,6 +772,37 @@
      "mean_queue": 0.12,
      "max_queue": 4.7
     }
+   }
+  }
+ },
+ "scenario_run_counts": {
+  "congested": {
+   "total": 30,
+   "by_controller": {
+    "adaptive": 10,
+    "fixed": 10,
+    "full": 10
+   }
+  },
+  "offpeak": {
+   "total": 30,
+   "by_controller": {
+    "adaptive": 10,
+    "fixed": 10,
+    "full": 10
+   }
+  },
+  "peak": {
+   "total": 119,
+   "by_controller": {
+    "adaptive": 9,
+    "fixed": 30,
+    "full": 30,
+    "full_loss100": 10,
+    "full_loss30": 10,
+    "full_no_advance": 10,
+    "full_no_coordination": 10,
+    "full_no_recovery": 10
    }
   }
  }
