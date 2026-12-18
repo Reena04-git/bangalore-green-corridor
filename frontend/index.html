@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Multi-Agent Traffic Signal Management with Emergency Green Corridors, Bengaluru</title>
+<title>Smart Traffic Management with Multi-Agent AI Emergency Green Corridors — Whitefield, Bengaluru</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Multi-agent traffic signal control that clears a green corridor for ambulances, simulated on a real Whitefield, Bengaluru road network.">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
@@ -277,11 +277,34 @@
   /* ---- Existing About tab styles ---- */
   .prose { max-width: 820px; } .prose h2 { font-size: 18px; margin-top: 26px; } .prose li { margin-bottom: 4px; }
   code { background: var(--bg); padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+
+  /* ---- Feature B: Ablation chart ---- */
+  .abl-section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-bottom: 14px; }
+  .abl-section h3 { margin: 0 0 10px; font-size: 14px; }
+
+  /* ---- Feature C: Impact estimate ---- */
+  .impact-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; margin-bottom: 14px; }
+  .impact-panel h3 { margin: 0 0 10px; font-size: 14px; }
+  .impact-inputs { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
+  .impact-inputs label { font-size: 13px; font-weight: 600; color: var(--muted); }
+  .impact-assumption-badge { display: inline-block; background: #e0a80022; color: #b7791f; border: 1px solid #e0a800; border-radius: 999px; font-size: 11px; font-weight: 700; padding: 1px 8px; margin-left: 6px; vertical-align: middle; }
+  @media (prefers-color-scheme: dark) { .impact-assumption-badge { color: #e0a800; } }
+  .impact-results { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; margin-bottom: 10px; }
+  .impact-tile { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .impact-tile-label { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; display: block; margin-bottom: 4px; }
+  .impact-tile-value { font-size: 22px; font-weight: 700; line-height: 1.1; }
+  .impact-tile-sub { font-size: 12px; color: var(--muted); display: block; margin-top: 2px; }
+  .impact-disclaimer { font-size: 12.5px; color: var(--muted); background: var(--bg); border-radius: 6px; padding: 8px 10px; border-left: 3px solid #e0a800; margin-top: 8px; }
+
+  /* ---- Roadmap badge dark mode ---- */
+  @media (prefers-color-scheme: dark) {
+    [data-roadmap-badge] { color: #e0a800; }
+  }
 </style>
 </head>
 <body>
 <header>
-  <h1>Multi-Agent Traffic Signal Management</h1>
+  <h1>Smart Traffic Management with Multi-Agent AI Emergency Green Corridors</h1>
   <p>Emergency green corridors for ambulances in Whitefield, Bengaluru. Each traffic signal is an agent: together they clear a path, then restore normal flow.</p>
   <span id="source" data-kind="static">Data source: loading…</span>
 </header>
@@ -451,12 +474,24 @@
   </section>
 
   <section id="safety" hidden>
+    <!-- Simulation replay only banner -->
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 14px;background:#d6454518;border:1px solid #d6454566;border-left:4px solid var(--bad);border-radius:8px;margin-bottom:14px;font-size:13px">
+      <span>🛑</span>
+      <span><strong style="color:var(--bad)">Simulation replay only.</strong>
+        This tab shows data from offline SUMO simulation runs. It does not connect to live traffic infrastructure.
+      </span>
+    </div>
+
     <!-- Safety metrics -->
     <div id="sa-metrics"><p class="muted">Loading safety metrics…</p></div>
 
     <!-- Decision audit log -->
     <div class="sa-section">
       <h3>Decision audit log</h3>
+      <div class="sa-audit-controls" style="margin-bottom:8px">
+        <label for="sa-replay-sel" style="font-size:13px;color:var(--muted);font-weight:600">Replay</label>
+        <select id="sa-replay-sel" aria-label="Select replay for audit log"></select>
+      </div>
       <p id="sa-msg"></p>
       <div id="sa-audit-log"><p class="muted">Loading…</p></div>
     </div>
@@ -465,6 +500,12 @@
     <div class="sa-section">
       <h3>Message reliability — peak traffic, route 1</h3>
       <div class="tablewrap" id="sa-msg-reliability"><p class="muted">Loading…</p></div>
+    </div>
+
+    <!-- Recovery statistics -->
+    <div class="sa-section">
+      <h3>Recovery mode statistics (seed-7 replays)</h3>
+      <div id="sa-recovery-stats"><p class="muted">Loading…</p></div>
     </div>
 
     <!-- Safety rules -->
@@ -762,111 +803,70 @@
   </section>
 
   <section id="results" hidden>
-    <div class="cards" id="cards"></div>
-    <div class="tablewrap">
-      <table>
-        <thead><tr><th>Scenario</th><th>Route</th><th>Variant</th><th>Seeds</th><th>Ambulance time (mean, fixed → variant)</th><th>Change in ambulance time (95% CI)</th><th>Stops per trip</th><th>Other traffic delay</th></tr></thead>
-        <tbody id="results-body"></tbody>
-      </table>
-    </div>
-    <p class="note" id="results-meta"></p>
-    <p class="note">Bars show the average percentage reduction in ambulance travel time relative to fixed-time signals on the same seed, with the 95% confidence interval as a line (scale 0 to 60%).
-      "Other traffic delay" is the change in mean time lost by all other vehicles: negative means other traffic was not slowed.
-      The 100% message loss, no advance warning, and no coordination variants give identical results because, in this design, advance warning travels only through agent messages; without messages each junction reacts only when the ambulance is within 150 m.
-      Routes with unusually long baseline trips (see the median line) contain a few runs where the baseline ambulance was blocked by severe queues for a long time, which inflates their averages.</p>
+    <!-- Rendered by renderResults() in app.js -->
+    <p class="note" id="results-meta">Loading results…</p>
   </section>
 
   <section id="about" hidden>
     <div class="prose">
       <h2>What this project does</h2>
-      <p>Ambulances lose minutes at red lights and in queues. This project models a corridor of signalised junctions in Whitefield, Bengaluru, where every junction is an autonomous agent. When an ambulance is dispatched, agents ahead of it warn each other, clear queues, and turn their signal green in time, then return the junction to normal.</p>
+      <p>Ambulances lose minutes at red lights and in queues. This project models a green corridor of signalised junctions in Whitefield, Bengaluru, where every junction is an autonomous agent. When an ambulance is dispatched, agents ahead of it coordinate, clear queues, and turn their signal green in time, then return to normal flow.</p>
 
-      <h2>What each tab shows</h2>
-      <p>All numbers on this site come from offline SUMO microsimulations. There is no live traffic feed. The API serves pre-recorded replay files and evaluation results; the simulations themselves run separately.</p>
+      <h2>How the system works</h2>
+      <p>Eight signalised junctions form the controlled agents (A01–A08). Each agent runs a three-mode state machine:</p>
       <ul>
-        <li>
-          <b>Command Centre</b> — Summary of the evaluation.
-          KPI tiles show ambulance travel time reduction, stop counts, and civilian delay across all seeds and scenarios (simulation results).
-          The map shows the junction agents and ambulance route from one representative replay.
-          The replay card compares fixed signals against the green corridor controller for a single seed.
-        </li>
-        <li>
-          <b>Dispatch</b> — Simulation replay console.
-          Select a route and scenario to view the ambulance corridor on a map, the junction sequence the ambulance crosses, the trip comparison table, and the corridor activation timeline (which junctions entered Emergency or Recovery mode and when).
-          Everything shown here is a recording from an offline simulation run; the console does not dispatch real ambulances.
-        </li>
-        <li>
-          <b>Traffic Management</b> — Controller comparison (simulation results).
-          A table compares the multi-agent green corridor controller and the adaptive max-pressure controller against the fixed-time baseline, with 95% confidence intervals.
-          A junction queue chart shows mean queue lengths per agent.
-          A mode-time breakdown shows how long each junction agent spent in Normal, Emergency, and Recovery states during one replay.
-        </li>
-        <li>
-          <b>Safety &amp; Audit</b> — Safety metrics and agent decision log (simulation results).
-          The metric cards show that the ambulance entered no junction on red across all evaluation runs (a measured result, not a claim).
-          The audit log lists every mode transition made by every agent in the selected replay, with the reason code, and can be exported as CSV.
-          The message reliability table shows delivery rates under 0% and 30% loss conditions.
-          The safeguards panel describes the code-level constraints that enforce safe signal switching (minimum green, yellow/all-red clearance, emergency time limits).
-        </li>
-        <li>
-          <b>System</b> — Architecture and message format (documentation).
-          The pipeline diagram shows how the SUMO simulation, junction agents, message bus, replay files, API, and website connect.
-          The message format section documents the exact fields and types from <code>messaging.py</code>.
-          The <em>Hardware-in-the-loop over MQTT</em> box describes a planned extension using ESP32 nodes and MQTT — this is <strong>not implemented</strong>; it is design documentation only.
-        </li>
-        <li>
-          <b>Compare</b> — Side-by-side simulation replay.
-          Two maps play the same traffic scenario simultaneously: one with fixed-time signals, one with the multi-agent green corridor.
-          The time slider lets you scrub through the ambulance trip and watch junction modes and vehicle positions update.
-          The trip report below the maps summarises the results for that one seed; cross-seed averages are on the Results tab.
-        </li>
-        <li>
-          <b>Results</b> — Full evaluation table (simulation results).
-          Summary cards show headline figures.
-          The table covers every scenario, route, and controller variant evaluated across seeds 6–15, with ambulance travel time, 95% confidence interval, stops per trip, and other-traffic delay.
-        </li>
+        <li><b>Normal:</b> follows its regular fixed-time plan.</li>
+        <li><b>Emergency:</b> before the ambulance arrives, the agent switches to the phase that serves the ambulance approach (through yellow and all-red clearance) and forwards the alert downstream.</li>
+        <li><b>Recovery:</b> after the ambulance passes, the agent monitors the queues on approaches that were held back during emergency mode. If the queue exceeds the threshold (3 vehicles), the agent extends those green phases until queues drain or a 90-second time limit is reached, then resumes the normal plan.</li>
+      </ul>
+      <p>Agents only message their road-graph neighbours. If messages are lost, an agent falls back to detecting the ambulance locally within 150 m. The ambulance always obeys traffic signals; it never runs a red light.</p>
+
+      <h2>Recovery mode — what is and is not implemented</h2>
+      <p>Recovery mode is fully implemented in the signal controller (<code>SafeSignalActuator</code> in <code>route_signal_mapping.py</code> and <code>ModeManager</code> in <code>mode_manager.py</code>). When a junction is in recovery, the controller extends the green phase for each approach that was held back during emergency, provided the queue exceeds 3 vehicles and the 90-second recovery window has not expired.</p>
+      <p>In the 5 seed-7 replay files stored locally, 86% of recovery transitions (19 of 22) lasted 0 seconds — the RECOVERY→NORMAL event was recorded at the same timestep as the EMERGENCY→RECOVERY event. This means the queue condition was already met when recovery started: the held approaches had queues at or below the threshold, so the controller transitioned immediately to NORMAL without extending any phases. This is the expected behaviour under light and medium load. The 14% of non-zero recoveries (mostly at junction A07, the busiest junction) show actual queue-drain extensions of up to ~70 s. The local replay sample is insufficient to generalise across all 179 evaluation runs.</p>
+
+      <h2>What "AI" means here</h2>
+      <p>This system uses <strong>multi-agent coordination</strong> with ETA prediction and message-based advance warning. Each agent is a rule-based state machine. There is no learned model and no neural network. "Multi-agent AI" refers to the distributed coordination protocol, not machine learning.</p>
+
+      <h2>Evaluation design</h2>
+      <ul>
+        <li>Road network from OpenStreetMap; simulated in <b>SUMO 1.25</b> via <b>TraCI</b> (Python 3.11).</li>
+        <li>Three scenarios (off-peak, peak, congested), three ambulance routes, seeds 6–15 (held-out). Parameters tuned on seeds 1–5.</li>
+        <li>All comparisons are paired by seed against the fixed-time baseline. 95% CI uses a two-sided Student t-interval on paired differences.</li>
+        <li>179 evaluation runs; 0 red-light entries across all of them.</li>
       </ul>
 
-      <h2>The three modes of each agent</h2>
-      <ul>
-        <li><b>Normal:</b> the junction follows its regular fixed-time plan.</li>
-        <li><b>Emergency:</b> shortly before the ambulance arrives (based on predicted arrival time and queue length), the agent switches safely, through yellow and all-red clearance, to the phase that serves the ambulance, and forwards the alert to the next junction on the route.</li>
-        <li><b>Recovery:</b> after the ambulance passes, the agent serves the approaches it held back until their queues shrink, then resumes the normal plan.</li>
-      </ul>
+      <h2>Negative result: adaptive max-pressure controller</h2>
+      <p>A max-pressure adaptive controller (no ambulance logic) was implemented and tested. It did not beat the fixed-time baseline on any scenario (all 95% CIs overlap zero), and it increased civilian delay in two of three scenarios. The emergency green corridor is therefore built on fixed-time plans as the baseline signal program.</p>
 
-      <h2>How it is built</h2>
+      <h2>Limitations</h2>
       <ul>
-        <li>Road network from OpenStreetMap, simulated in <b>SUMO</b> and controlled through <b>TraCI</b> (Python). Eight junction agents were formed by grouping 25+ raw signal nodes into real junctions.</li>
-        <li>Agents only message their road neighbours. Message delay and loss are configurable; with lost messages an agent falls back to detecting the ambulance locally.</li>
-        <li>The ambulance always obeys signals in the simulation. Across all evaluation runs it never entered a junction on red.</li>
-        <li>Evaluation used 10 held-out random seeds (6 to 15). Parameters were chosen on separate tuning seeds (1 to 5). Results are paired by seed against the fixed-time baseline.</li>
-        <li>This site replays recorded simulation runs. The simulations themselves run offline; the API only serves their results.</li>
+        <li><b>Synthetic demand.</b> Traffic flows use seeded random models, not measured Bengaluru counts. Results show the method's effect, not a city-level forecast.</li>
+        <li><b>SUMO default 90-second fixed plans.</b> Not calibrated to real intersection turning movements.</li>
+        <li><b>One ambulance at a time.</b> Overlapping emergencies are queued sequentially per junction.</li>
+        <li><b>No calibration against real traffic.</b> No detector counts, turning movement surveys, or observed travel times from Whitefield.</li>
+        <li><b>Simulation replay only.</b> This website replays pre-recorded SUMO runs. It does not connect to live traffic infrastructure.</li>
+        <li><b>Recovery statistics are from 5 seed-7 replays only.</b> The 179 evaluation-run event files are not stored locally; the 86% zero-duration figure is a descriptive observation, not a summary of all runs.</li>
       </ul>
 
       <h2>Safety design</h2>
       <ul>
-        <li>Signal changes always pass through the program's yellow and all-red clearance; conflicting greens are never produced, and a junction is never switched before its minimum green has run.</li>
-        <li>If agent messages are lost, each junction falls back to detecting the ambulance itself within 150 m (tested with 30% and 100% message loss).</li>
-        <li>Every emergency state has a time limit (maximum hold, arrival timeout), so a junction can never stay in emergency mode indefinitely, and it always returns to its normal plan.</li>
+        <li>Signal changes always pass through yellow and all-red clearance; conflicting greens are never produced and minimum green is enforced.</li>
+        <li>If messages are lost, each junction falls back to local detection within 150 m (tested with 30% and 100% loss).</li>
+        <li>Every emergency state has a time limit (max hold 40 s, arrival timeout 60 s), so a junction cannot stay in emergency mode indefinitely.</li>
+        <li>Zero red-light entries across all 179 evaluation runs.</li>
       </ul>
 
-      <h2>Assumptions and limitations</h2>
-      <ul>
-        <li>Traffic demand is synthetic (seeded flows of cars, two-wheelers, buses and auto-rickshaws); it is not measured Bengaluru traffic, so results show the effect of the method, not a forecast for the real city.</li>
-        <li>The baseline signal plans are SUMO's generated 90 s fixed-time programs, not engineered real-world timings.</li>
-        <li>One ambulance at a time. Overlapping emergencies are queued, not optimised.</li>
-        <li>Signals alone cannot remove delay caused by queued vehicles ahead of the ambulance, which limits the achievable improvement on congested routes.</li>
-        <li>A simple local adaptive controller (max-pressure) was also implemented and tuned; it did not beat the fixed-time baseline on this network, so the emergency system is built on the fixed plans.</li>
-        <li>The pipeline is configured per area (<code>areas/&lt;name&gt;/</code>); Whitefield is the area evaluated here.</li>
-      </ul>
-
-      <h2>Future work</h2>
-      <ul>
-        <li>Hardware-in-the-loop: an ESP32 on the ambulance sending GPS over MQTT, and microcontroller junction nodes, using the same message format as the simulation, with authenticated messages (described on the System tab; not implemented).</li>
-        <li>Realistic ambulance data: GPS noise, communication delay and route changes; many more routes and seeds.</li>
-        <li>Predictive routing (choose the route with the lowest expected delay under signal control), severity-based priority for several emergency vehicles, and an impact-aware optimiser.</li>
-        <li>A dispatcher console that starts live simulations.</li>
-      </ul>
+      <!-- Roadmap -->
+      <div style="background:var(--panel);border:2px dashed #e0a800;border-radius:10px;padding:16px 18px;margin-top:20px">
+        <div style="display:inline-block;background:#e0a80022;color:#b7791f;border:1px solid #e0a800;border-radius:999px;font-size:11px;font-weight:700;padding:1px 10px;margin-bottom:8px">Roadmap — planned, not implemented</div>
+        <h2 style="margin:0 0 8px;font-size:16px">Planned extensions</h2>
+        <ul style="margin:0;padding-left:18px;font-size:13px;color:var(--muted);line-height:1.8">
+          <li><strong>GPS-noise tests</strong> — evaluate robustness of ETA prediction and corridor activation under realistic GPS position error (e.g. ±10 m Gaussian noise). Planned, not implemented.</li>
+          <li><strong>GPS trace replay</strong> — replace the SUMO-generated ambulance trajectory with a recorded real GPS trace. Planned, not implemented.</li>
+          <li><strong>ESP32 prototype</strong> — an ESP32 on the ambulance sends GPS over MQTT; junction nodes run the same three-mode state machine in firmware. The message format is already defined (see System tab). Planned, not implemented.</li>
+        </ul>
+      </div>
     </div>
   </section>
 

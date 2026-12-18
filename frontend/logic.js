@@ -1,14 +1,15 @@
 // Pure helpers (no DOM). Tested in Node: node frontend/test_logic.js
 const SCENARIO_ORDER = ["offpeak", "peak", "congested"];
 const SCENARIO_LABEL = { offpeak: "Off-peak traffic", peak: "Peak traffic", congested: "Congested traffic" };
+// Consistent display labels (Phase 3: ablation clarity)
 const VARIANT_LABEL = {
-  adaptive: "Adaptive max-pressure (no ambulance logic)",
-  full: "Full system",
-  full_no_recovery: "No recovery mode",
-  full_loss30: "30% message loss",
-  full_loss100: "100% message loss",
-  full_no_advance: "No advance warning",
-  full_no_coordination: "No coordination (local detection only)"
+  adaptive:             "Adaptive max-pressure (no ambulance logic)",
+  full:                 "Full system",
+  full_no_recovery:     "No recovery mode",
+  full_loss30:          "30% message loss",
+  full_loss100:         "100% message loss",
+  full_no_advance:      "No advance warning (messages disabled)",
+  full_no_coordination: "Reactive local preemption (no messages)",
 };
 const ROUTE_LABEL = {
   1: "Route 1: to Svastha Hospital (5.1 km)",
@@ -456,11 +457,223 @@ function auditToCsv(rows) {
   return lines.join("\r\n");
 }
 
+// ---- Results tab helpers ----
+
+/**
+ * Return a note string if the fixed-baseline mean ambulance time is below 400 s
+ * (indicating a short route where advance warning has little time to act),
+ * or null otherwise.
+ *
+ * @param {number|null} ambFixedS - fixed-baseline mean ambulance travel time in seconds
+ * @returns {string|null}
+ */
+function shortRouteNote(ambFixedS) {
+  if (ambFixedS == null) return null;
+  return ambFixedS < 400 ? "short route: little time for advance warning" : null;
+}
+
+/**
+ * Return a one-line plain-text note about recovery mode from recovery stats.
+ * Reports same-timestep event-log transitions, not physically zero-duration
+ * recovery. Clearly labels the seed-7 replay sample and civilian-delay limits.
+ *
+ * @param {number|null} shareZero - share of 0-second recoveries (0–1)
+ * @param {number|null} count     - total recovery event count
+ * @returns {string}
+ */
+function recoveryStatsNote(shareZero, count) {
+  if (shareZero == null || count == null) return "Recovery duration data not available.";
+  const pct = Math.round(shareZero * 100);
+  if (shareZero >= 0.8) {
+    return `${pct}% of ${count} recovery transitions in the available seed-7 replays were same-timestep RECOVERY→NORMAL event-log transitions (0 s in the event log), not evidence that physical traffic recovery lasted zero seconds. This descriptive sample is insufficient to establish recovery effectiveness or civilian-delay impact across the full evaluation.`;
+  }
+  return `${pct}% of ${count} recovery transitions in the available seed-7 replays were same-timestep RECOVERY→NORMAL event-log transitions (0 s in the event log), not evidence that physical traffic recovery lasted zero seconds. This descriptive sample is insufficient to establish recovery effectiveness or civilian-delay impact across the full evaluation.`;
+}
+
+// ---- Feature B: Ablation chart + controller comparison ----
+
+/**
+ * Return the ablation bar-chart rows for the peak / route-1 evaluation.
+ * Order matches the spec:
+ *   adaptive, full_no_coordination (reactive local preemption),
+ *   full_no_advance (no advance warning, merged label),
+ *   full_loss30 (30% message loss), full_no_recovery, full (full system).
+ *
+ * Each row: { controller, label, n, time_pct, time_lo, time_hi,
+ *             amb_fixed_s, amb_ctl_s, civ_pct, civ_fixed_s, civ_ctl_s }
+ *
+ * @param {object} webResults
+ * @returns {Array}
+ */
+function ablationRows(webResults) {
+  const rows = (webResults && webResults.rows) || [];
+  const sc = "peak";
+  const ABLATION_ORDER = [
+    "adaptive",
+    "full_no_coordination",
+    "full_no_advance",
+    "full_loss100",
+    "full_loss30",
+    "full_no_recovery",
+    "full",
+  ];
+  const ABLATION_LABEL = {
+    adaptive:             "Adaptive (no ambulance logic)",
+    full_no_coordination: "Reactive local preemption",
+    full_no_advance:      "No advance warning",
+    full_loss100:         "100% message loss",
+    full_loss30:          "30% message loss",
+    full_no_recovery:     "No recovery mode",
+    full:                 "Full system",
+  };
+  return ABLATION_ORDER.map(ctrl => {
+    const r = rows.find(x => x.scenario === sc && x.route === 1 && x.controller === ctrl) || null;
+    return {
+      controller:  ctrl,
+      label:       ABLATION_LABEL[ctrl] || ctrl,
+      n:           r ? (r.n           ?? null) : null,
+      time_pct:    r ? (r.time_pct    ?? null) : null,
+      time_lo:     r ? (r.time_lo     ?? null) : null,
+      time_hi:     r ? (r.time_hi     ?? null) : null,
+      amb_fixed_s: r ? (r.amb_time_fixed_s ?? null) : null,
+      amb_ctl_s:   r ? (r.amb_time_ctl_s   ?? null) : null,
+      civ_pct:     r ? (r.civ_pct     ?? null) : null,
+      civ_fixed_s: r ? (r.civ_fixed_s ?? null) : null,
+      civ_ctl_s:   r ? (r.civ_ctl_s   ?? null) : null,
+    };
+  });
+}
+
+/**
+ * Controller comparison table: for a given scenario, return route-1 rows for
+ * fixed baseline, adaptive (if present), full_no_coordination (reactive local
+ * preemption), and full system — the four controllers named in the spec.
+ *
+ * @param {object} webResults
+ * @param {string} scenario
+ * @returns {Array<{controller, label, amb_fixed_s, amb_ctl_s, time_pct,
+ *                  time_lo, time_hi, civ_fixed_s, civ_ctl_s, civ_pct, n}>}
+ */
+function controllerComparisonRows(webResults, scenario) {
+  const rows = (webResults && webResults.rows) || [];
+  const sc_rows = rows.filter(r => r.scenario === scenario && r.route === 1);
+  const DISPLAY_ORDER = [
+    { ctrl: "fixed",             label: "Fixed-time signals (baseline)" },
+    { ctrl: "adaptive",          label: "Adaptive max-pressure" },
+    { ctrl: "full_no_coordination", label: "Reactive local preemption" },
+    { ctrl: "full",              label: "Full system" },
+  ];
+  const out = [];
+  for (const { ctrl, label } of DISPLAY_ORDER) {
+    const r = sc_rows.find(x => x.controller === ctrl);
+    if (!r && ctrl !== "fixed") continue;  // skip absent optional controllers
+    if (!r) continue;
+    out.push({
+      controller:  ctrl,
+      label,
+      amb_fixed_s: r.amb_time_fixed_s   ?? null,
+      amb_ctl_s:   ctrl === "fixed" ? (r.amb_time_fixed_s ?? null) : (r.amb_time_ctl_s ?? null),
+      time_pct:    ctrl === "fixed" ? null : (r.time_pct ?? null),
+      time_lo:     ctrl === "fixed" ? null : (r.time_lo  ?? null),
+      time_hi:     ctrl === "fixed" ? null : (r.time_hi  ?? null),
+      civ_fixed_s: r.civ_fixed_s ?? null,
+      civ_ctl_s:   ctrl === "fixed" ? (r.civ_fixed_s ?? null) : (r.civ_ctl_s ?? null),
+      civ_pct:     ctrl === "fixed" ? null : (r.civ_pct ?? null),
+      n:           r.n ?? null,
+    });
+  }
+  return out;
+}
+
+// ---- Feature C: Impact estimate ----
+
+/**
+ * From paired (fixed - full) ambulance times per scenario, compute the
+ * mean seconds saved and multiply by an assumed annual trip count.
+ *
+ * Returns:
+ *  perScenario: Array<{ scenario, saved_s, ci_lo_s, ci_hi_s, n }>
+ *  hoursPerYear: { offpeak, peak, congested } — NaN when data missing
+ *
+ * saved_s is positive when the full system is faster.
+ * ci bounds are on the saved seconds (not %), derived from % CI × fixed mean.
+ *
+ * @param {object} webResults
+ * @param {number} tripsPerYear
+ * @returns {{ perScenario: Array, hoursPerYear: object }}
+ */
+function impactEstimate(webResults, tripsPerYear) {
+  const rows = (webResults && webResults.rows) || [];
+  const perScenario = SCENARIO_ORDER.map(sc => {
+    const r = rows.find(x => x.scenario === sc && x.route === 1 && x.controller === "full") || null;
+    if (!r || r.amb_time_fixed_s == null || r.amb_time_ctl_s == null) {
+      return { scenario: sc, saved_s: null, ci_lo_s: null, ci_hi_s: null, n: null };
+    }
+    const saved_s = r.amb_time_fixed_s - r.amb_time_ctl_s;
+    // CI on absolute seconds: lo/hi are % changes, negative = improvement
+    // saved_lo = -(hi_pct / 100) * fixed  (hi_pct is less negative = smaller saving)
+    const ci_lo_s = r.time_hi != null ? -(r.time_hi / 100) * r.amb_time_fixed_s : null;
+    const ci_hi_s = r.time_lo != null ? -(r.time_lo / 100) * r.amb_time_fixed_s : null;
+    return { scenario: sc, saved_s, ci_lo_s, ci_hi_s, n: r.n ?? null };
+  });
+
+  const trips = Number(tripsPerYear) || 0;
+  const hoursPerYear = {};
+  for (const row of perScenario) {
+    hoursPerYear[row.scenario] = row.saved_s != null
+      ? (row.saved_s * trips) / 3600
+      : NaN;
+  }
+
+  return { perScenario, hoursPerYear };
+}
+
+// ---- Feature D: Recovery stats from recovery_stats.json ----
+
+/**
+ * Parse recovery_stats.json into display-ready rows, one per agent that has data,
+ * plus an overall row.
+ *
+ * Each row: { agent, recovery_count, recovery_mean_s, recovery_share_zero,
+ *             incomplete_recovery_count, hold_count, hold_mean_s }
+ *
+ * @param {object} recoveryStats  — parsed recovery_stats.json
+ * @returns {Array}
+ */
+function recoveryStatsRows(recoveryStats) {
+  if (!recoveryStats) return [];
+  const out = [];
+
+  const addRow = (agent, data) => {
+    const rec  = (data && data.recovery) || {};
+    const hold = (data && data.hold)     || {};
+    out.push({
+      agent,
+      recovery_count:      rec.count      ?? null,
+      recovery_mean_s:     rec.mean_s     ?? null,
+      recovery_share_zero: rec.share_zero ?? null,
+      incomplete_recovery_count: data.incomplete_recovery_count ?? null,
+      hold_count:          hold.count     ?? null,
+      hold_mean_s:         hold.mean_s    ?? null,
+    });
+  };
+
+  if (recoveryStats.overall) addRow("Overall", recoveryStats.overall);
+  const perAgent = recoveryStats.per_agent || {};
+  for (const agent of Object.keys(perAgent).sort()) {
+    addRow(agent, perAgent[agent]);
+  }
+  return out;
+}
+
 if (typeof module !== "undefined") {
   module.exports = { groupReplays, frameAt, derive, lerp, pctText, SCENARIO_ORDER,
                      whyText, eventStats, distM, crossings, progressByFrame,
                      nextCrossing, driverMessage, kpiRows, lastAmbulanceFrame,
                      dispatchGroups, agentTimeline,
                      tmControllerRows, modeTimeBreakdown,
-                     auditRows, filterAudit, auditToCsv };
+                     auditRows, filterAudit, auditToCsv,
+                     shortRouteNote, recoveryStatsNote,
+                     ablationRows, controllerComparisonRows,
+                     impactEstimate, recoveryStatsRows };
 }

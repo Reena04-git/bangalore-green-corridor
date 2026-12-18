@@ -3,6 +3,368 @@
  "evaluation_seeds": "6-15",
  "runs_used": 179,
  "red_entries_total": 0,
+ "counts": {
+  "total": 179,
+  "by_controller": {
+   "adaptive": 29,
+   "fixed": 50,
+   "full": 50,
+   "full_loss100": 10,
+   "full_loss30": 10,
+   "full_no_advance": 10,
+   "full_no_coordination": 10,
+   "full_no_recovery": 10
+  },
+  "by_scenario": {
+   "congested": 30,
+   "offpeak": 30,
+   "peak": 119
+  },
+  "by_route": {
+   "1": 139,
+   "2": 20,
+   "3": 20
+  },
+  "detail": [
+   {
+    "scenario": "congested",
+    "route": 1,
+    "controller": "adaptive",
+    "n": 10,
+    "seeds": [
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ]
+   },
+   {
+    "scenario": "congested",
+    "route": 1,
+    "controller": "fixed",
+    "n": 10,
+    "seeds": [
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ]
+   },
+   {
+    "scenario": "congested",
+    "route": 1,
+    "controller": "full",
+    "n": 10,
+    "seeds": [
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ]
+   },
+   {
+    "scenario": "offpeak",
+    "route": 1,
+    "controller": "adaptive",
+    "n": 10,
+    "seeds": [
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ]
+   },
+   {
+    "scenario": "offpeak",
+    "route": 1,
+    "controller": "fixed",
+    "n": 10,
+    "seeds": [
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ]
+   },
+   {
+    "scenario": "offpeak",
+    "route": 1,
+    "controller": "full",
+    "n": 10,
+    "seeds": [
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ]
+   },
+   {
+    "scenario": "peak",
+    "route": 1,
+    "controller": "adaptive",
+    "n": 9,
+    "seeds": [
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14
+    ]
+   },
+   {
+    "scenario": "peak",
+    "route": 1,
+    "controller": "fixed",
+    "n": 10,
+    "seeds": [
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ]
+   },
+   {
+    "scenario": "peak",
+    "route": 1,
+    "controller": "full",
+    "n": 10,
+    "seeds": [
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ]
+   },
+   {
+    "scenario": "peak",
+    "route": 1,
+    "controller": "full_loss100",
+    "n": 10,
+    "seeds": [
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ]
+   },
+   {
+    "scenario": "peak",
+    "route": 1,
+    "controller": "full_loss30",
+    "n": 10,
+    "seeds": [
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ]
+   },
+   {
+    "scenario": "peak",
+    "route": 1,
+    "controller": "full_no_advance",
+    "n": 10,
+    "seeds": [
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ]
+   },
+   {
+    "scenario": "peak",
+    "route": 1,
+    "controller": "full_no_coordination",
+    "n": 10,
+    "seeds": [
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ]
+   },
+   {
+    "scenario": "peak",
+    "route": 1,
+    "controller": "full_no_recovery",
+    "n": 10,
+    "seeds": [
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ]
+   },
+   {
+    "scenario": "peak",
+    "route": 2,
+    "controller": "fixed",
+    "n": 10,
+    "seeds": [
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ]
+   },
+   {
+    "scenario": "peak",
+    "route": 2,
+    "controller": "full",
+    "n": 10,
+    "seeds": [
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ]
+   },
+   {
+    "scenario": "peak",
+    "route": 3,
+    "controller": "fixed",
+    "n": 10,
+    "seeds": [
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ]
+   },
+   {
+    "scenario": "peak",
+    "route": 3,
+    "controller": "full",
+    "n": 10,
+    "seeds": [
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15
+    ]
+   }
+  ],
+  "missing": [
+   {
+    "scenario": "peak",
+    "route": 1,
+    "controller": "adaptive",
+    "seed": 15
+   }
+  ]
+ },
+ "definitions": {
+  "evaluation_seeds": "Seeds 6\u201315. Seeds 1\u20135 were used for tuning only and are excluded from all reported results.",
+  "paired_change_vs_fixed": "Percentage change in ambulance travel time (or civilian mean time loss) between the test controller and the fixed-time baseline, computed on matched pairs sharing the same scenario, route, and seed. Negative values mean the test controller is faster (better).",
+  "pooled": "All routes combined. Pooled values are weighted means of per-route point estimates, weighted by the number of paired seeds in each route. Confidence intervals are not available for pooled rows: routes use different fixed baselines, so the per-route CI bounds cannot be averaged to form a valid pooled interval.",
+  "delay_to_other_traffic": "Mean time lost by non-ambulance vehicles, computed as SUMO tripinfo 'timeLoss' averaged over all completed civilian trips in the run. Only completed trips contribute; unfinished and teleported vehicles are excluded."
+ },
  "rows": [
   {
    "scenario": "congested",
@@ -288,6 +650,29 @@
    "civ_pct": -9.5,
    "civ_lo": -13.0,
    "civ_hi": -5.9,
+   "red_entries": 0
+  },
+  {
+   "scenario": "peak",
+   "route": "all",
+   "controller": "full",
+   "n": 30,
+   "amb_time_fixed_s": 782.3,
+   "amb_time_ctl_s": 483.7,
+   "amb_time_fixed_median_s": 660.2,
+   "amb_time_ctl_median_s": 456.7,
+   "time_pct": -24.7,
+   "time_lo": null,
+   "time_hi": null,
+   "ci_note": "Confidence interval not available for pooled rows. Routes use different fixed baselines; pooling the per-route CI bounds would not produce a valid interval.",
+   "time_pct_median": -26.2,
+   "stops_fixed": 4.77,
+   "stops_ctl": 2.13,
+   "civ_fixed_s": 285.2,
+   "civ_ctl_s": 271.6,
+   "civ_pct": -4.3,
+   "civ_lo": null,
+   "civ_hi": null,
    "red_entries": 0
   }
  ],

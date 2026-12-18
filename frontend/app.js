@@ -1,4 +1,4 @@
-/* global L, groupReplays, frameAt, derive, lerp, pctText, whyText, eventStats, crossings, progressByFrame, nextCrossing, driverMessage, kpiRows, lastAmbulanceFrame, dispatchGroups, agentTimeline, tmControllerRows, modeTimeBreakdown, auditRows, filterAudit, auditToCsv, SCENARIO_LABEL, VARIANT_LABEL, ROUTE_LABEL */
+/* global L, groupReplays, frameAt, derive, lerp, pctText, whyText, eventStats, crossings, progressByFrame, nextCrossing, driverMessage, kpiRows, lastAmbulanceFrame, dispatchGroups, agentTimeline, tmControllerRows, modeTimeBreakdown, auditRows, filterAudit, auditToCsv, SCENARIO_LABEL, VARIANT_LABEL, ROUTE_LABEL, ablationRows, controllerComparisonRows, impactEstimate, recoveryStatsRows */
 const CFG = window.APP_CONFIG || {};
 const API = (CFG.API_URL || "").replace(/\/$/, "");
 const TIMEOUT = CFG.API_TIMEOUT_MS || 8000;
@@ -108,14 +108,27 @@ function renderPanel(panel, rel) {
   let status = "Dispatching";
   if (f.ambulance) {
     let { lat, lon } = f.ambulance;
-    if (next && next.ambulance) { lat = lerp(lat, next.ambulance.lat, frac); lon = lerp(lon, next.ambulance.lon, frac); }
+    let nextLat = lat, nextLon = lon;
+    if (next && next.ambulance) {
+      nextLat = next.ambulance.lat; nextLon = next.ambulance.lon;
+      lat = lerp(lat, nextLat, frac); lon = lerp(lon, nextLon, frac);
+    }
+    // Bearing from current to next position → rotate icon to face direction of travel.
+    // The 🚑 emoji faces right (east = 90°). We compute the geographic bearing and
+    // subtract 90° so that 0° bearing (north) rotates the icon −90° (pointing up).
+    const dLat = nextLat - f.ambulance.lat;
+    const dLon = nextLon - f.ambulance.lon;
+    const bearingDeg = (Math.atan2(dLon, dLat) * 180 / Math.PI + 360) % 360;
+    const rotateDeg = bearingDeg - 90; // emoji default faces east
+    const iconHtml = `<span style="display:inline-block;transform:rotate(${rotateDeg.toFixed(0)}deg);font-size:26px;line-height:30px">🚑</span>`;
     if (!panel.amb) {
       panel.amb = L.marker([lat, lon], {
         zIndexOffset: 1000,
-        icon: L.divIcon({ className: "emoji-icon amb", html: "🚑", iconSize: [30, 30], iconAnchor: [15, 15] })
+        icon: L.divIcon({ className: "emoji-icon amb", html: iconHtml, iconSize: [30, 30], iconAnchor: [15, 15] })
       }).addTo(panel.map);
     } else {
       panel.amb.setLatLng([lat, lon]);
+      panel.amb.setIcon(L.divIcon({ className: "emoji-icon amb", html: iconHtml, iconSize: [30, 30], iconAnchor: [15, 15] }));
     }
     status = f.ambulance.stopped ? "Stopped" : `Moving ${(Math.max(0, f.ambulance.speed || 0) * 3.6).toFixed(0)} km/h`;
   } else if (panel.amb) {
@@ -1204,9 +1217,9 @@ const SAFETY_RULES = [
   {
     id: "SR5",
     category: "Implemented safeguard",
-    title: "Recovery mode limits queue hold-back time",
-    detail: "Recovery ends when the held queue drops below recovery_queue_threshold (3 vehicles) or after recovery_max_s (90 s), whichever comes first.",
-    code_ref: "mode_manager.py ModeManagerConfig.recovery_queue_threshold=3, recovery_max_s=90.0",
+    title: "Recovery mode extends held-approach greens when queues need draining",
+    detail: "After the ambulance passes, the controller enters RECOVERY and monitors queues on each approach that was delayed during emergency mode. If the queue exceeds recovery_queue_threshold (3 vehicles), the controller extends that green phase. Recovery ends when queues drop to or below the threshold, or after recovery_max_s (90 s), whichever comes first. In the available five seed-7 replays, 19 of 22 recovery transitions were recorded at the same simulation timestep for EMERGENCY→RECOVERY and RECOVERY→NORMAL. This is an event-log observation and does not prove instant physical recovery.",
+    code_ref: "route_signal_mapping.py SafeSignalActuator.update() RECOVERY branch; mode_manager.py ModeManagerConfig.recovery_queue_threshold=3, recovery_max_s=90.0",
   },
   {
     id: "SR6",
@@ -1345,10 +1358,10 @@ function renderAuditTable(rows, container) {
     <td><strong>${esc(r.agent)}</strong></td>
     <td><span class="chip" style="--c:${MODE_COLOR[r.from_mode] || "#6b7280"}">${esc(r.from_mode.toLowerCase())}</span></td>
     <td><span class="chip" style="--c:${MODE_COLOR[r.to_mode] || "#6b7280"}">${esc(r.to_mode.toLowerCase())}</span></td>
-    <td class="muted" style="font-size:12.5px">${esc(r.why_text)}</td>
+    <td class="muted" style="font-size:12.5px" title="${esc(r.reason)}">${esc(r.why_text)}</td>
   </tr>`).join("");
   container.innerHTML = `<table>
-    <thead><tr><th>Time</th><th>Agent</th><th>From</th><th>To</th><th>Reason</th></tr></thead>
+    <thead><tr><th>Time</th><th>Agent</th><th>From</th><th>To</th><th>Reason <span style="font-weight:400;font-size:11px">(hover for raw)</span></th></tr></thead>
     <tbody>${tableRows}</tbody>
   </table>`;
 }
@@ -1438,12 +1451,58 @@ function renderSafetyRules(container) {
   container.innerHTML = html;
 }
 
+/** Render recovery statistics table from recovery_stats.json. */
+function renderRecoveryStats(recoveryStats, container) {
+  if (!recoveryStats) {
+    container.innerHTML = '<p class="muted">Recovery statistics not available.</p>';
+    return;
+  }
+  const rows = recoveryStatsRows(recoveryStats);
+  if (!rows.length) {
+    container.innerHTML = '<p class="muted">No recovery data.</p>';
+    return;
+  }
+  const na = "n/a";
+  const fmtS  = v => (v == null ? na : `${Number(v).toFixed(1)} s`);
+  const fmtPct = v => (v == null ? na : `${Math.round(v * 100)}%`);
+  const tableRows = rows.map(r => {
+    const isOverall = r.agent === "Overall";
+    return `<tr${isOverall ? ' style="font-weight:600"' : ''}>
+      <td>${esc(r.agent)}</td>
+      <td>${esc(String(r.recovery_count ?? na))}</td>
+      <td>${esc(fmtS(r.recovery_mean_s))}</td>
+      <td>${esc(fmtPct(r.recovery_share_zero))}</td>
+      <td>${esc(String(r.incomplete_recovery_count ?? na))}</td>
+      <td>${esc(String(r.hold_count ?? na))}</td>
+      <td>${esc(fmtS(r.hold_mean_s))}</td>
+    </tr>`;
+  }).join("");
+  const note = recoveryStats.note || "";
+  const runsProcessed = recoveryStats.runs_processed;
+  container.innerHTML = `
+    <div class="tablewrap">
+      <table>
+        <thead><tr>
+          <th>Agent</th>
+          <th>Recovery events</th><th>Mean recovery (s)</th><th>Same-timestep event-log transitions</th>
+          <th>Incomplete recoveries</th>
+          <th>Hold events</th><th>Mean hold (s)</th>
+        </tr></thead>
+        <tbody>${tableRows}</tbody>
+      </table>
+    </div>
+    ${note ? `<p class="note" style="margin-top:8px">${esc(note)}</p>` : ""}
+    ${runsProcessed != null ? `<p class="note">Source: ${esc(String(runsProcessed))} seed-7 full-controller replay files. These are a descriptive sample only — not a summary of all evaluation runs.</p>` : ""}`;
+}
+
 async function initSafetyAudit() {
-  const metricsEl = document.getElementById("sa-metrics");
-  const auditEl   = document.getElementById("sa-audit-log");
-  const msgEl     = document.getElementById("sa-msg");
-  const msgRelEl  = document.getElementById("sa-msg-reliability");
-  const rulesEl   = document.getElementById("sa-rules");
+  const metricsEl    = document.getElementById("sa-metrics");
+  const auditEl      = document.getElementById("sa-audit-log");
+  const msgEl        = document.getElementById("sa-msg");
+  const msgRelEl     = document.getElementById("sa-msg-reliability");
+  const rulesEl      = document.getElementById("sa-rules");
+  const replaySelEl  = document.getElementById("sa-replay-sel");
+  const recoveryEl   = document.getElementById("sa-recovery-stats");
   if (!metricsEl) return;
 
   // Safety rules are static — render immediately
@@ -1460,69 +1519,485 @@ async function initSafetyAudit() {
   renderSafetyMetrics(webResults, metricsEl);
   if (msgRelEl) renderMsgReliability(webResults, msgRelEl);
 
-  // Load a replay for the audit log (prefer offpeak/full/seed7/route1)
-  const auditReplayId = "whitefield_offpeak_full_seed7_route1";
+  // Load recovery_stats.json
+  if (recoveryEl) {
+    try {
+      const rs = await loadData("/api/recovery-stats", "data/recovery_stats.json");
+      renderRecoveryStats(rs, recoveryEl);
+    } catch (err2) {
+      recoveryEl.innerHTML = `<p class="muted">Recovery statistics unavailable: ${esc(err2.message)}</p>`;
+    }
+  }
+
+  // Build replay selector from list; prefer full-system replays for the audit log.
+  // Falls back to the fixed offpeak seed-7 replay if list unavailable.
+  const FALLBACK_REPLAY_ID = "whitefield_offpeak_full_seed7_route1";
+  let replayList = [];
   try {
-    const rep = await loadData(`/api/replays/${auditReplayId}`, `data/replays/${auditReplayId}.json`);
-    const hdr  = rep.header || {};
-    const sc   = SCENARIO_LABEL[hdr.scenario] || hdr.scenario || "";
-    const seed = hdr.seed != null ? ` · Seed ${hdr.seed}` : "";
-    if (msgEl) msgEl.textContent = `Audit log source: ${sc}${seed} · full controller · route 1`;
-    const rows = auditRows(rep.events);
-    if (auditEl) renderAuditLog(rows, auditEl);
-  } catch (err) {
-    if (msgEl) msgEl.textContent = `Audit log unavailable: ${err.message}`;
-    if (auditEl) auditEl.innerHTML = '<p class="muted">Replay data not available.</p>';
+    replayList = await loadData("/api/replays", "data/replays/list.json");
+  } catch (_) { /* use fallback */ }
+
+  // Filter to full-system replays only (they have the richest event log)
+  const fullReplays = (replayList || []).filter(r => r.controller === "full" && r.route_id === 1);
+
+  // Populate selector
+  if (replaySelEl) {
+    if (fullReplays.length) {
+      replaySelEl.innerHTML = fullReplays.map(r =>
+        `<option value="${esc(r.id)}">${esc((SCENARIO_LABEL[r.scenario] || r.scenario) + " · seed " + r.seed + " · route " + r.route_id)}</option>`
+      ).join("");
+    } else {
+      replaySelEl.innerHTML = `<option value="${esc(FALLBACK_REPLAY_ID)}">${esc("Off-peak · seed 7 · route 1")}</option>`;
+    }
+  }
+
+  async function loadAuditReplay(replayId) {
+    if (msgEl) msgEl.textContent = "Loading audit log…";
+    try {
+      const rep = await loadData(`/api/replays/${replayId}`, `data/replays/${replayId}.json`);
+      const hdr  = rep.header || {};
+      const sc   = SCENARIO_LABEL[hdr.scenario] || hdr.scenario || "";
+      const seed = hdr.seed != null ? ` · Seed ${hdr.seed}` : "";
+      if (msgEl) msgEl.textContent = `Audit log source: ${sc}${seed} · full controller · route 1`;
+      const rows = auditRows(rep.events);
+      if (auditEl) renderAuditLog(rows, auditEl);
+    } catch (err) {
+      if (msgEl) msgEl.textContent = `Audit log unavailable: ${err.message}`;
+      if (auditEl) auditEl.innerHTML = '<p class="muted">Replay data not available.</p>';
+    }
+  }
+
+  if (replaySelEl) {
+    replaySelEl.onchange = () => loadAuditReplay(replaySelEl.value);
+  }
+
+  // Initial load
+  const initialId = (replaySelEl && replaySelEl.value) || FALLBACK_REPLAY_ID;
+  await loadAuditReplay(initialId);
+}
+
+/* ---------- Feature B: Ablation chart + controller comparison ---------- */
+
+/**
+ * Render horizontal bar chart with 95% CI whiskers for the ablation conditions.
+ * Uses a fixed-geometry layout: labels left, bars centre, numeric annotations right.
+ * Labels never overlap bars. Each row is a distinct experimental configuration.
+ */
+function renderAblationChart(webResults, container) {
+  const rows = ablationRows(webResults);
+  const na = "n/a";
+  const fmtP = v => (v == null ? na : pctText(v));
+
+  // --- geometry ---
+  const LABEL_COL = 190;   // label column width
+  const BAR_AREA  = 280;   // bar region width
+  const NOTE_COL  = 160;   // right annotation column width
+  const ROW_H     =  36;   // height per row
+  const BAR_H     =  14;   // bar height
+  const PAD_T     =  22;   // top padding
+  const PAD_B     =  18;   // bottom padding
+  const W         = LABEL_COL + BAR_AREA + NOTE_COL;
+  const H         = PAD_T + rows.length * ROW_H + PAD_B;
+
+  const SCALE_MIN = -40;
+  const SCALE_MAX =  10;
+  const SPAN      = SCALE_MAX - SCALE_MIN; // 50 pp
+
+  const toX = pct => LABEL_COL + ((pct - SCALE_MIN) / SPAN) * BAR_AREA;
+  const zeroX = toX(0);
+
+  // --- axis ticks ---
+  let svg = "";
+  for (let p = -40; p <= 10; p += 10) {
+    const x = toX(p);
+    svg += `<line x1="${x.toFixed(1)}" y1="${PAD_T - 2}" x2="${x.toFixed(1)}" y2="${(PAD_T + rows.length * ROW_H).toFixed(0)}" stroke="currentColor" stroke-opacity=".1" stroke-width="1"/>`;
+    svg += `<text x="${x.toFixed(1)}" y="${PAD_T - 5}" text-anchor="middle" font-size="9.5" fill="currentColor" fill-opacity=".5">${p}%</text>`;
+  }
+  svg += `<line x1="${zeroX.toFixed(1)}" y1="${PAD_T - 2}" x2="${zeroX.toFixed(1)}" y2="${(PAD_T + rows.length * ROW_H).toFixed(0)}" stroke="currentColor" stroke-opacity=".28" stroke-width="1.5"/>`;
+
+  // --- rows ---
+  const FULL_COLOR  = "#7c3aed";
+  const OTHER_COLOR = "#2563eb";
+
+  rows.forEach((r, i) => {
+    const y      = PAD_T + i * ROW_H;
+    const barY   = y + (ROW_H - BAR_H) / 2;
+    const midY   = y + ROW_H / 2;
+    const isFull = r.controller === "full";
+    const color  = isFull ? FULL_COLOR : OTHER_COLOR;
+
+    // Label (left column, right-aligned)
+    const nTag = r.n != null ? ` (n=${r.n})` : "";
+    svg += `<text x="${(LABEL_COL - 6).toFixed(0)}" y="${(midY + 4).toFixed(0)}" text-anchor="end" font-size="11.5" fill="currentColor" font-weight="${isFull ? "700" : "400"}">${esc(r.label)}${esc(nTag)}</text>`;
+
+    // Background track
+    svg += `<rect x="${LABEL_COL}" y="${barY.toFixed(1)}" width="${BAR_AREA}" height="${BAR_H}" rx="3" fill="currentColor" fill-opacity=".06"/>`;
+
+    if (r.time_pct == null) {
+      svg += `<text x="${(LABEL_COL + 4).toFixed(0)}" y="${(midY + 4).toFixed(0)}" font-size="10" fill="currentColor" fill-opacity=".4">n/a</text>`;
+      return;
+    }
+
+    // Bar (clamp to scale)
+    const pctC = Math.max(SCALE_MIN, Math.min(SCALE_MAX, r.time_pct));
+    const bL   = Math.min(toX(pctC), zeroX);
+    const bR   = Math.max(toX(pctC), zeroX);
+    const bW   = Math.max(bR - bL, 2);
+    svg += `<rect x="${bL.toFixed(1)}" y="${barY.toFixed(1)}" width="${bW.toFixed(1)}" height="${BAR_H}" rx="3" fill="${color}" opacity="${isFull ? ".9" : ".72"}"><title>${esc(r.label)}: ${fmtP(r.time_pct)} vs fixed${r.n != null ? `, n=${r.n}` : ""}</title></rect>`;
+
+    // CI whiskers (clamped to scale)
+    if (r.time_lo != null && r.time_hi != null) {
+      const loX = toX(Math.max(SCALE_MIN, r.time_lo));
+      const hiX = toX(Math.min(SCALE_MAX, r.time_hi));
+      svg += `<line x1="${loX.toFixed(1)}" y1="${midY.toFixed(1)}" x2="${hiX.toFixed(1)}" y2="${midY.toFixed(1)}" stroke="${color}" stroke-width="1.5" opacity=".9"/>`;
+      svg += `<line x1="${loX.toFixed(1)}" y1="${(midY - 4).toFixed(1)}" x2="${loX.toFixed(1)}" y2="${(midY + 4).toFixed(1)}" stroke="${color}" stroke-width="1.5" opacity=".9"/>`;
+      svg += `<line x1="${hiX.toFixed(1)}" y1="${(midY - 4).toFixed(1)}" x2="${hiX.toFixed(1)}" y2="${(midY + 4).toFixed(1)}" stroke="${color}" stroke-width="1.5" opacity=".9"/>`;
+    }
+
+    // Right annotation (clear of bars, in its own column)
+    const ciNote = r.time_lo != null && r.time_hi != null
+      ? ` [${r.time_lo.toFixed(1)}, ${r.time_hi.toFixed(1)}]` : "";
+    svg += `<text x="${(LABEL_COL + BAR_AREA + 6).toFixed(0)}" y="${(midY + 4).toFixed(0)}" font-size="10" fill="currentColor" fill-opacity=".75" font-weight="${isFull ? "700" : "400"}">${esc(fmtP(r.time_pct))}${esc(ciNote)}</text>`;
+  });
+
+  // Axis label
+  svg += `<text x="${(LABEL_COL + BAR_AREA / 2).toFixed(0)}" y="${(H - 3).toFixed(0)}" text-anchor="middle" font-size="9.5" fill="currentColor" fill-opacity=".4">% change in ambulance travel time vs fixed baseline</text>`;
+
+  container.innerHTML = `
+    <h3 style="margin:0 0 10px;font-size:14px">Ablation study — peak traffic, route 1, seeds 6–15</h3>
+    <div style="overflow-x:auto">
+      <svg viewBox="0 0 ${W} ${H}" width="${W}" style="max-width:100%;display:block" aria-label="Ablation bar chart">${svg}</svg>
+    </div>
+    <p class="note" style="margin-top:6px">Whiskers = 95% CI. Each row is a distinct experimental configuration. All use peak traffic, route 1, seeds 6–15.</p>`;
+}
+
+/**
+ * Render controller comparison table for a given scenario (route 1).
+ * Shows exact numbers for fixed, adaptive, reactive local preemption, and full system.
+ */
+function renderControllerComparison(webResults, scenario, container) {
+  const rows = controllerComparisonRows(webResults, scenario);
+  const na = "n/a";
+  const fmtS = v => (v == null ? na : `${Math.round(v)} s`);
+  const fmtP = v => (v == null ? na : pctText(v));
+  const fmtN = v => (v == null ? na : Number(v).toFixed(1));
+
+  if (!rows.length) {
+    container.innerHTML = `<p class="muted">No comparison data for this scenario.</p>`;
+    return;
+  }
+
+  const tRows = rows.map(r => {
+    const isFixed = r.controller === "fixed";
+    const ambClass = !isFixed && r.time_pct != null
+      ? (r.time_pct < 0 ? "cc-good" : "cc-bad") : "";
+    const civClass = !isFixed && r.civ_pct != null
+      ? (r.civ_pct  < 0 ? "cc-good" : "cc-bad") : "";
+    const ci = !isFixed && r.time_lo != null && r.time_hi != null
+      ? `<br><span class="muted" style="font-size:11px">[${r.time_lo.toFixed(1)}%, ${r.time_hi.toFixed(1)}%]</span>` : "";
+    return `<tr>
+      <td>${esc(r.label)}</td>
+      <td>${esc(fmtS(r.amb_ctl_s))}</td>
+      <td class="${ambClass}">${isFixed ? "—" : esc(fmtP(r.time_pct)) + ci}</td>
+      <td>${esc(fmtS(r.civ_ctl_s))}</td>
+      <td class="${civClass}">${isFixed ? "—" : esc(fmtP(r.civ_pct))}</td>
+      <td class="muted">${isFixed ? "—" : esc(String(r.n ?? na))}</td>
+    </tr>`;
+  }).join("");
+
+  container.innerHTML = `
+    <h3 style="margin:0 0 10px;font-size:14px">Controller comparison — route 1, ${esc(SCENARIO_LABEL[scenario] || scenario)}</h3>
+    <div class="tablewrap">
+      <table>
+        <thead><tr>
+          <th>Controller</th>
+          <th>Amb. time (s)</th><th>vs fixed (95% CI)</th>
+          <th>Civ. delay (s)</th><th>Civ. Δ</th>
+          <th>n</th>
+        </tr></thead>
+        <tbody>${tRows}</tbody>
+      </table>
+    </div>
+    <p class="note">Exact means · route 1 · seeds 6–15 · paired against fixed baseline.</p>`;
+}
+
+/* ---------- Feature C: Impact estimate panel ---------- */
+
+function renderImpactEstimate(webResults, container) {
+  const TRIPS_DEFAULT = 500;
+
+  function rerender(tripsPerYear) {
+    const { perScenario, hoursPerYear } = impactEstimate(webResults, tripsPerYear);
+    const na = "n/a";
+    const fmtS = v => (v == null ? na : `${Math.round(v)} s`);
+    const fmtH = v => (isNaN(v) || v == null ? na : v.toFixed(1) + " h/yr");
+    const fmtP = v => (v == null ? na : pctText(v));
+
+    const tiles = perScenario.map(r => {
+      const ci = r.ci_lo_s != null && r.ci_hi_s != null
+        ? `<span class="impact-tile-sub">95% CI: ${Math.round(r.ci_lo_s)} – ${Math.round(r.ci_hi_s)} s/trip</span>` : "";
+      return `<div class="impact-tile">
+        <span class="impact-tile-label">${esc(SCENARIO_LABEL[r.scenario] || r.scenario)}</span>
+        <span class="impact-tile-value">${esc(fmtH(hoursPerYear[r.scenario]))}</span>
+        <span class="impact-tile-sub">Mean saved: ${esc(fmtS(r.saved_s))}/trip${r.n != null ? ` · n=${r.n}` : ""}</span>
+        ${ci}
+      </div>`;
+    }).join("");
+
+    return `<div class="impact-results">${tiles}</div>
+    <p class="impact-disclaimer">⚠ Illustrative arithmetic from simulation results; not a forecast for the real city.</p>`;
+  }
+
+  container.innerHTML = `
+    <div class="impact-panel">
+      <h3>Impact estimate</h3>
+      <div class="impact-inputs">
+        <label for="impact-trips">Emergency trips per year on this corridor
+          <span class="impact-assumption-badge">ASSUMPTION</span>
+        </label>
+        <input id="impact-trips" type="number" min="1" max="100000" step="1"
+               value="${TRIPS_DEFAULT}"
+               style="font:inherit;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--text);width:100px"
+               aria-label="Emergency trips per year">
+      </div>
+      <div id="impact-tiles">${rerender(TRIPS_DEFAULT)}</div>
+    </div>`;
+
+  const input = container.querySelector("#impact-trips");
+  const tilesEl = container.querySelector("#impact-tiles");
+  if (input && tilesEl) {
+    input.addEventListener("input", () => {
+      const v = Math.max(0, parseInt(input.value, 10) || 0);
+      tilesEl.innerHTML = rerender(v);
+    });
   }
 }
 
 /* ---------- Results tab ---------- */
+
+// Note: full_no_advance, full_no_coordination and full_loss100 are DIFFERENT experimental
+// configurations that happen to have produced identical numerical results in this evaluation.
+// Each tests a different failure mode; all three are shown as separate rows.
+const ABLATION_IDENTICAL_NOTE = (
+  "full_no_advance (advance-warning logic disabled), full_no_coordination " +
+  "(inter-agent coordination disabled), and full_loss100 (100% message loss) " +
+  "produced identical numerical results because advance warning travels exclusively " +
+  "through agent messages; without messages all three fall back to local detection " +
+  "within 150 m. Each tests a different failure mode and is shown as its own row."
+);
+
+// Consistent display labels for all controllers
+const DISPLAY_LABEL = {
+  fixed:                "Fixed-time baseline",
+  adaptive:             "Adaptive max-pressure (no ambulance logic)",
+  full:                 "Full system",
+  full_no_recovery:     "No recovery mode",
+  full_loss30:          "30% message loss",
+  full_no_advance:      "No advance warning (logic disabled)",
+  full_no_coordination: "No inter-agent coordination",
+  full_loss100:         "100% message loss",
+};
+
+function displayLabel(controller) {
+  return DISPLAY_LABEL[controller] || (typeof VARIANT_LABEL !== "undefined" && VARIANT_LABEL[controller]) || controller;
+}
+
+// Route whose fixed-baseline mean ambulance time is under 400 s gets a short-route note.
+const SHORT_ROUTE_THRESHOLD_S = 400;
+function shortRouteNote(ambFixedS) {
+  return ambFixedS != null && ambFixedS < SHORT_ROUTE_THRESHOLD_S
+    ? "short route: little time for advance warning"
+    : null;
+}
+
 function barCell(row) {
   const scale = 60;
   const clamp = v => Math.max(0, Math.min(100, (Math.abs(v) / scale) * 100));
   const good = row.time_pct <= 0;
+  // time_lo / time_hi are null for pooled rows — omit the CI marker in that case
+  if (row.time_lo == null || row.time_hi == null) {
+    return `<div class="bar"><i class="${good ? "good" : "bad"}" style="width:${clamp(row.time_pct)}%"></i></div>`;
+  }
   const left = Math.min(clamp(row.time_lo), clamp(row.time_hi));
   const width = Math.abs(clamp(row.time_hi) - clamp(row.time_lo));
   return `<div class="bar"><i class="${good ? "good" : "bad"}" style="width:${clamp(row.time_pct)}%"></i>` +
     `<u style="left:${left}%;width:${Math.max(width, 0.6)}%"></u></div>`;
 }
 
-function renderResults(data) {
-  const full1 = data.rows.filter(r => r.controller === "full" && r.route === 1);
+function renderResults(data, selectedRoute) {
   const order = ["offpeak", "peak", "congested"];
-  full1.sort((a, b) => order.indexOf(a.scenario) - order.indexOf(b.scenario));
-  $("#cards").innerHTML = full1.map(r => `
-    <div class="card">
-      <h3>${esc(SCENARIO_LABEL[r.scenario] || r.scenario)}</h3>
-      <div class="big">${pctText(r.time_pct)}</div>
-      <p class="muted">ambulance travel time vs fixed signals<br>95% CI ${r.time_lo.toFixed(1)}% to ${r.time_hi.toFixed(1)}% · ${r.n} seeds</p>
-      <p>Stops per trip: <b>${r.stops_fixed.toFixed(1)} → ${r.stops_ctl.toFixed(1)}</b><br>
-         Other traffic delay: <b>${pctText(r.civ_pct)}</b> (${r.civ_fixed_s.toFixed(0)} → ${r.civ_ctl_s.toFixed(0)} s)</p>
-    </div>`).join("");
+  const na = "n/a";
 
-  const rows = data.rows.slice().sort((a, b) =>
-    order.indexOf(a.scenario) - order.indexOf(b.scenario) || a.route - b.route || a.controller.localeCompare(b.controller));
-  $("#results-body").innerHTML = rows.map(r => `
-    <tr>
+  // Route selector value: 1, 2, 3, or "all"
+  const routeVal = selectedRoute == null ? 1 : selectedRoute;
+
+  // Build the counts/definitions box
+  const defs = (data.definitions) || {};
+  const counts = (data.counts) || {};
+  const defEntries = [
+    ["Evaluation seeds", defs.evaluation_seeds || "Seeds 6–15"],
+    ["Paired change vs fixed", defs.paired_change_vs_fixed || "Percentage change paired by scenario, route and seed against the fixed-time baseline."],
+    ["Pooled (all routes)", defs.pooled || "Weighted mean of per-route point estimates. Confidence intervals are not available for pooled rows."],
+    ["Delay to other traffic", defs.delay_to_other_traffic || "Mean time lost by non-ambulance vehicles (SUMO tripinfo timeLoss)."],
+  ];
+  const defHtml = defEntries.map(([k, v]) =>
+    `<dt style="font-weight:600;margin-top:6px">${esc(k)}</dt><dd style="margin:0 0 2px 0;color:var(--muted);font-size:13px">${esc(v)}</dd>`
+  ).join("");
+
+  const missingRows = (counts.missing || []);
+  const missingNote = missingRows.length
+    ? `<p style="margin:6px 0 0;font-size:12.5px;color:var(--bad)">Missing: ${missingRows.map(m => `${m.scenario}/route${m.route}/${m.controller}/seed${m.seed}`).join(", ")} — see docs/RESULTS_DEFINITIONS.md.</p>`
+    : "";
+
+  const countBoxHtml = `
+    <div style="background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:16px">
+      <strong style="font-size:13px">How these numbers are counted</strong>
+      <dl style="margin:6px 0 0">${defHtml}</dl>
+      <p style="margin:8px 0 0;font-size:12.5px;color:var(--muted)">
+        Total runs: <b>${esc(String(data.runs_used ?? na))}</b> ·
+        Seeds 6–15 · de-duplicated by run_id · failed runs excluded.
+        ${missingNote ? "" : "No missing runs."}
+      </p>
+      ${missingNote}
+    </div>`;
+
+  // Route selector
+  const routeOptions = [
+    { val: 1, label: "Route 1 (to Svastha Hospital, 5.1 km)" },
+    { val: 2, label: "Route 2 (to Amrik Hospital, 2.4 km)" },
+    { val: 3, label: "Route 3 (to Cloud Nine Hospital, 4.9 km)" },
+    { val: "all", label: "All routes pooled" },
+  ];
+  const routeSelectorHtml = `
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap">
+      <label for="results-route-sel" style="font-size:13px;font-weight:600;color:var(--muted)">Route</label>
+      <select id="results-route-sel" style="font:inherit;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--text)">
+        ${routeOptions.map(o => `<option value="${o.val}"${String(o.val) === String(routeVal) ? " selected" : ""}>${esc(o.label)}</option>`).join("")}
+      </select>
+    </div>`;
+
+  // Filter rows by route
+  const matchRoute = r => String(r.route) === String(routeVal);
+  const fullRows = data.rows.filter(r => r.controller === "full" && matchRoute(r));
+  fullRows.sort((a, b) => order.indexOf(a.scenario) - order.indexOf(b.scenario));
+
+  // Headline cards (full system only, for selected route)
+  const cardsHtml = fullRows.map(r => {
+    const snote = shortRouteNote(r.amb_time_fixed_s);
+    const medianLine = r.amb_time_fixed_median_s != null
+      ? `<br><span class="muted" style="font-size:12px">Median: ${r.amb_time_fixed_median_s.toFixed(0)} → ${r.amb_time_ctl_median_s.toFixed(0)} s (${pctText(r.time_pct_median)})</span>`
+      : "";
+    const ciLine = r.time_lo != null && r.time_hi != null
+      ? `95% CI ${r.time_lo.toFixed(1)}% to ${r.time_hi.toFixed(1)}%`
+      : "CI not available (pooled row — see definition above)";
+    return `<div class="card">
+      <h3>${esc(SCENARIO_LABEL[r.scenario] || r.scenario)} · ${r.route === "all" ? "All routes" : `Route ${r.route}`} · seeds 6–15 · n=${r.n}</h3>
+      <div class="big">${pctText(r.time_pct)}</div>
+      <p class="muted">ambulance travel time vs fixed-time baseline<br>${esc(ciLine)}</p>
+      <p>Mean: <b>${r.amb_time_fixed_s.toFixed(0)} → ${r.amb_time_ctl_s.toFixed(0)} s</b>${medianLine}<br>
+         Stops per trip: <b>${r.stops_fixed.toFixed(1)} → ${r.stops_ctl.toFixed(1)}</b><br>
+         Other traffic delay: <b>${pctText(r.civ_pct)}</b> (${r.civ_fixed_s.toFixed(0)} → ${r.civ_ctl_s.toFixed(0)} s mean time loss)</p>
+      ${snote ? `<p class="note" style="margin:6px 0 0">⚠ ${esc(snote)}</p>` : ""}
+    </div>`;
+  }).join("");
+
+  // Build table rows. Each controller is shown as its own row.
+  // full_no_advance, full_no_coordination and full_loss100 each appear separately
+  // even though they produced identical numerical results; see the footnote.
+  const tableRows = [];
+  const sortedRows = data.rows.filter(matchRoute).slice().sort((a, b) => {
+    const si = order.indexOf(a.scenario) - order.indexOf(b.scenario);
+    if (si !== 0) return si;
+    const ri = (typeof a.route === "number" ? a.route : 999) - (typeof b.route === "number" ? b.route : 999);
+    if (ri !== 0) return ri;
+    return a.controller.localeCompare(b.controller);
+  });
+
+  for (const r of sortedRows) {
+    const label = displayLabel(r.controller);
+    const snote = shortRouteNote(r.amb_time_fixed_s);
+    const medianTd = r.amb_time_fixed_median_s != null
+      ? `<br><span class="muted" style="font-size:11px">median ${r.amb_time_fixed_median_s.toFixed(0)} → ${r.amb_time_ctl_median_s.toFixed(0)} s</span>`
+      : "";
+    const noteCell = snote ? `<br><span style="font-size:11px;color:var(--muted)">⚠ ${esc(snote)}</span>` : "";
+    const ciCell = r.time_lo != null && r.time_hi != null
+      ? `${barCell(r)}<span>${pctText(r.time_pct)}<br><span class="muted">[${r.time_lo.toFixed(1)}, ${r.time_hi.toFixed(1)}]</span></span>`
+      : `${barCell(r)}<span>${pctText(r.time_pct)}<br><span class="muted">CI n/a (pooled)</span></span>`;
+    tableRows.push(`<tr>
       <td>${esc(SCENARIO_LABEL[r.scenario] || r.scenario)}</td>
-      <td>${r.route}</td>
-      <td>${esc(VARIANT_LABEL[r.controller] || r.controller)}</td>
-      <td>${r.n}</td>
-      <td>${r.amb_time_fixed_s.toFixed(0)} → ${r.amb_time_ctl_s.toFixed(0)} s<br><span class="muted">median ${r.amb_time_fixed_median_s.toFixed(0)} → ${r.amb_time_ctl_median_s.toFixed(0)} s</span></td>
-      <td class="barcell">${barCell(r)}<span>${pctText(r.time_pct)}<br><span class="muted">[${r.time_lo.toFixed(1)}, ${r.time_hi.toFixed(1)}]</span></span></td>
+      <td>${r.route === "all" ? "All" : `Route ${r.route}`}${noteCell}</td>
+      <td>${esc(label)}</td>
+      <td>${esc(String(r.n ?? na))}</td>
+      <td>${r.amb_time_fixed_s.toFixed(0)} → ${r.amb_time_ctl_s.toFixed(0)} s${medianTd}</td>
+      <td class="barcell">${ciCell}</td>
       <td>${r.stops_fixed.toFixed(1)} → ${r.stops_ctl.toFixed(1)}</td>
       <td>${pctText(r.civ_pct)}</td>
-    </tr>`).join("");
-  $("#results-meta").textContent =
+    </tr>`);
+  }
+
+  const resultsSection = document.getElementById("results");
+  if (!resultsSection) return;
+  resultsSection.innerHTML = `
+    ${countBoxHtml}
+    ${routeSelectorHtml}
+    <div class="cards" id="cards">${cardsHtml}</div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr>
+          <th>Scenario</th><th>Route</th><th>Variant</th><th>n</th>
+          <th>Ambulance time (mean fixed → variant)</th>
+          <th>Change in ambulance time (95% CI)</th>
+          <th>Stops per trip</th>
+          <th>Other traffic delay</th>
+        </tr></thead>
+        <tbody>${tableRows.join("")}</tbody>
+      </table>
+    </div>
+    <p class="note" id="results-meta"></p>
+    <p class="note">Bars show average percentage reduction in ambulance travel time relative to the fixed-time baseline, same seed. Median shown next to mean where available. Confidence intervals use a two-sided 95% Student t-interval on the paired percentage differences. "Other traffic delay" is the change in mean time lost by non-ambulance vehicles (negative = not slowed).<br>
+    <b>Three ablation variants with identical results</b>: ${esc(ABLATION_IDENTICAL_NOTE)}<br>
+    Routes with unusually long baseline trips contain a few runs where the fixed-baseline ambulance was blocked by severe queues, inflating the mean; the median is a more stable indicator for those routes.</p>
+    <div id="results-ablation"></div>
+    <div id="results-ctrl-compare"></div>
+    <div id="results-impact"></div>`;
+
+  document.getElementById("results-meta").textContent =
     `Evaluation seeds ${data.evaluation_seeds}, ${data.runs_used} simulation runs, built ${data.generated}. ` +
-    `Times the ambulance entered a junction on red across all evaluation runs: ${data.red_entries_total}.`;
+    `Ambulance red-light entries across all evaluation runs: ${data.red_entries_total}.`;
+
+  // Feature B: Ablation chart + controller comparison (route 1 / peak)
+  const ablEl  = document.getElementById("results-ablation");
+  const ctrlEl = document.getElementById("results-ctrl-compare");
+  if (ablEl) {
+    const wrap = document.createElement("div");
+    wrap.className = "abl-section";
+    renderAblationChart(data, wrap);
+    ablEl.appendChild(wrap);
+  }
+  if (ctrlEl) {
+    const wrap = document.createElement("div");
+    wrap.className = "abl-section";
+    // Show controller comparison for the currently selected route's scenario
+    // Default to peak (ablation data is peak only)
+    renderControllerComparison(data, "peak", wrap);
+    ctrlEl.appendChild(wrap);
+  }
+
+  // Feature C: Impact estimate
+  const impEl = document.getElementById("results-impact");
+  if (impEl) renderImpactEstimate(data, impEl);
+
+  // Wire route selector
+  const sel = document.getElementById("results-route-sel");
+  if (sel) sel.onchange = () => renderResults(data, sel.value === "all" ? "all" : Number(sel.value));
 }
 
 async function initResults() {
   try {
-    renderResults(await loadData("/api/results", "data/web_results.json"));
+    renderResults(await loadData("/api/results", "data/web_results.json"), 1);
   } catch (err) {
-    $("#results-meta").textContent = "Could not load results: " + err.message;
+    const metaEl = document.getElementById("results-meta");
+    if (metaEl) metaEl.textContent = "Could not load results: " + err.message;
   }
 }
 

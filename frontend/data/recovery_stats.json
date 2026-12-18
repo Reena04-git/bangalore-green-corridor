@@ -1,0 +1,92 @@
+{
+  "data_source": "results/replays/*full*.json",
+  "note": "These statistics are drawn from 5 seed-7 replay files only (the full-controller replays that are stored locally). Evaluation-seed events.jsonl files are gitignored and not present. These 5 replays and 22 recovery events are a descriptive sample, not a summary of all 179 evaluation runs.",
+  "runs_processed": 5,
+  "overall": {
+    "recovery": {
+      "count": 22,
+      "mean_s": 5.7,
+      "median_s": 0.0,
+      "share_zero": 0.864
+    },
+    "hold": {
+      "count": 22,
+      "mean_s": 26.2,
+      "median_s": 20.5,
+      "share_zero": 0.0
+    }
+  },
+  "per_agent": {
+    "A03": {
+      "recovery": {
+        "count": 2,
+        "mean_s": 0.0,
+        "median_s": 0.0,
+        "share_zero": 1.0
+      },
+      "hold": {
+        "count": 2,
+        "mean_s": 16.0,
+        "median_s": 16.0,
+        "share_zero": 0.0
+      }
+    },
+    "A04": {
+      "recovery": {
+        "count": 3,
+        "mean_s": 0.0,
+        "median_s": 0.0,
+        "share_zero": 1.0
+      },
+      "hold": {
+        "count": 3,
+        "mean_s": 19.0,
+        "median_s": 19.0,
+        "share_zero": 0.0
+      }
+    },
+    "A05": {
+      "recovery": {
+        "count": 3,
+        "mean_s": 0.0,
+        "median_s": 0.0,
+        "share_zero": 1.0
+      },
+      "hold": {
+        "count": 3,
+        "mean_s": 24.7,
+        "median_s": 24.0,
+        "share_zero": 0.0
+      }
+    },
+    "A07": {
+      "recovery": {
+        "count": 9,
+        "mean_s": 13.9,
+        "median_s": 0.0,
+        "share_zero": 0.667
+      },
+      "hold": {
+        "count": 9,
+        "mean_s": 36.3,
+        "median_s": 27.0,
+        "share_zero": 0.0
+      }
+    },
+    "A08": {
+      "recovery": {
+        "count": 5,
+        "mean_s": 0.0,
+        "median_s": 0.0,
+        "share_zero": 1.0
+      },
+      "hold": {
+        "count": 5,
+        "mean_s": 17.4,
+        "median_s": 17.0,
+        "share_zero": 0.0
+      }
+    }
+  },
+  "interpretation": "In these 5 seed-7 replays, 86% of recovery transitions (19 of 22) had a duration of 0 s \u2014 the RECOVERY\u2192NORMAL event was recorded at the same simulation timestep as the preceding EMERGENCY\u2192RECOVERY event. This is a descriptive observation from the available replay sample. The available data is insufficient to establish whether recovery duration has an effect on civilian delay across the full evaluation: the 179 evaluation runs do not have locally accessible events.jsonl files, and no causal claim about civilian delay impact can be drawn from replay-file observations alone."
+}

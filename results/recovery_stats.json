@@ -1,0 +1,110 @@
+{
+  "data_source": "results/replays/*full*.json",
+  "note": "These statistics are drawn from 5 seed-7 replay files only (the full-controller replays that are stored locally). Evaluation-seed events.jsonl files are gitignored and not present. This descriptive sample cannot establish recovery effectiveness or civilian-delay impact across the full evaluation.",
+  "runs_processed": 5,
+  "overall": {
+    "recovery": {
+      "count": 22,
+      "mean_s": 5.7,
+      "median_s": 0.0,
+      "share_zero": 0.864,
+      "zero_duration_same_timestep_event_log_count": 19
+    },
+    "hold": {
+      "count": 22,
+      "mean_s": 26.2,
+      "median_s": 20.5,
+      "share_zero": 0.0,
+      "zero_duration_same_timestep_event_log_count": 0
+    },
+    "incomplete_recovery_count": 0
+  },
+  "per_agent": {
+    "A03": {
+      "recovery": {
+        "count": 2,
+        "mean_s": 0.0,
+        "median_s": 0.0,
+        "share_zero": 1.0,
+        "zero_duration_same_timestep_event_log_count": 2
+      },
+      "hold": {
+        "count": 2,
+        "mean_s": 16.0,
+        "median_s": 16.0,
+        "share_zero": 0.0,
+        "zero_duration_same_timestep_event_log_count": 0
+      },
+      "incomplete_recovery_count": 0
+    },
+    "A04": {
+      "recovery": {
+        "count": 3,
+        "mean_s": 0.0,
+        "median_s": 0.0,
+        "share_zero": 1.0,
+        "zero_duration_same_timestep_event_log_count": 3
+      },
+      "hold": {
+        "count": 3,
+        "mean_s": 19.0,
+        "median_s": 19.0,
+        "share_zero": 0.0,
+        "zero_duration_same_timestep_event_log_count": 0
+      },
+      "incomplete_recovery_count": 0
+    },
+    "A05": {
+      "recovery": {
+        "count": 3,
+        "mean_s": 0.0,
+        "median_s": 0.0,
+        "share_zero": 1.0,
+        "zero_duration_same_timestep_event_log_count": 3
+      },
+      "hold": {
+        "count": 3,
+        "mean_s": 24.7,
+        "median_s": 24.0,
+        "share_zero": 0.0,
+        "zero_duration_same_timestep_event_log_count": 0
+      },
+      "incomplete_recovery_count": 0
+    },
+    "A07": {
+      "recovery": {
+        "count": 9,
+        "mean_s": 13.9,
+        "median_s": 0.0,
+        "share_zero": 0.667,
+        "zero_duration_same_timestep_event_log_count": 6
+      },
+      "hold": {
+        "count": 9,
+        "mean_s": 36.3,
+        "median_s": 27.0,
+        "share_zero": 0.0,
+        "zero_duration_same_timestep_event_log_count": 0
+      },
+      "incomplete_recovery_count": 0
+    },
+    "A08": {
+      "recovery": {
+        "count": 5,
+        "mean_s": 0.0,
+        "median_s": 0.0,
+        "share_zero": 1.0,
+        "zero_duration_same_timestep_event_log_count": 5
+      },
+      "hold": {
+        "count": 5,
+        "mean_s": 17.4,
+        "median_s": 17.0,
+        "share_zero": 0.0,
+        "zero_duration_same_timestep_event_log_count": 0
+      },
+      "incomplete_recovery_count": 0
+    }
+  },
+  "interpretation": "In these 5 seed-7 replays, 86% of completed recovery transitions (19 of 22) had RECOVERY\u2192NORMAL in the same simulation timestep as the preceding EMERGENCY\u2192RECOVERY event in the event log. This is a same-timestep event-log observation, not proof of instant physical traffic recovery. Unmatched EMERGENCY\u2192RECOVERY starts: 0. The 5 seed-7 replay files are only a descriptive sample and cannot establish recovery effectiveness or civilian-delay impact."
+}

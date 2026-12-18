@@ -65,10 +65,31 @@ Seed-level retained values:
 
 **Adaptive did not beat fixed.**
 
-Across seeds 1-5 and route 1, the retained adaptive results had higher mean
+Across seeds 1–5 and route 1, the retained adaptive results had higher mean
 civilian time loss than fixed in offpeak and peak, and were higher by
 2.049960 s in the paired congested mean. Adaptive did not beat fixed on any
 of the three scenario means.
+
+## Evaluation-seed results (seeds 6–15)
+
+The adaptive controller was also evaluated on the held-out seeds 6–15.
+Results are from `results/web_results.json` (do not restate without re-running
+the build script).
+
+| Scenario | n | Fixed mean amb. time (s) | Adaptive mean amb. time (s) | Change (mean, 95% CI) | Civilian delay change |
+|---|---:|---:|---:|---|---|
+| Offpeak | 10 | 671.8 | 644.1 | −4.1% [−8.7%, +0.6%] | +15.0% |
+| Peak | 9 | 723.7 | 684.2 | −4.3% [−14.2%, +5.5%] | +6.8% |
+| Congested | 10 | 817.6 | 766.1 | −4.2% [−14.4%, +6.0%] | +1.2% |
+
+All confidence intervals include zero. The adaptive controller did not beat
+the fixed-time baseline on any scenario at the 95% significance level, and
+civilian delay increased in offpeak (+15.0%) and peak (+6.8%). The emergency
+green corridor (full system) is built on the fixed-time plans as the baseline
+signal program.
+
+Peak n=9 because seed 15 is missing from the adaptive/peak/route1 group
+(see docs/RESULTS_DEFINITIONS.md).
 
 ## Recoverability limits
 

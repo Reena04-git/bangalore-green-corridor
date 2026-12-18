@@ -82,6 +82,59 @@ def paired_rows(d: pd.DataFrame) -> list[dict]:
                 "civ_pct": round(v_mean, 1), "civ_lo": round(v_lo, 1), "civ_hi": round(v_hi, 1),
                 "red_entries": int(c.ambulance_red_entries.sum()),
             })
+
+    # Add pooled rows (route "all") per scenario and controller where more than
+    # one route exists in the data.
+    #
+    # Confidence intervals are NOT available for pooled rows: they cannot be
+    # computed by averaging route-level CI bounds, because routes use different
+    # fixed baselines and the paired differences cannot be re-pooled without the
+    # underlying per-seed observations.  time_lo, time_hi, civ_lo and civ_hi are
+    # set to null; the ci_note field explains this explicitly.
+    rows_df = pd.DataFrame(rows) if rows else pd.DataFrame()
+    if not rows_df.empty:
+        for (scenario, controller), grp in rows_df.groupby(["scenario", "controller"]):
+            if grp["route"].nunique() <= 1:
+                continue
+            # Weight pooled point estimates by n (number of paired seeds per route)
+            total_n = int(grp["n"].sum())
+
+            def wmean(col: str) -> float | None:
+                vals = grp[col]
+                if vals.isna().all():
+                    return None
+                return float((vals * grp["n"]).sum() / total_n)
+
+            rows.append({
+                "scenario": scenario,
+                "route": "all",
+                "controller": controller,
+                "n": total_n,
+                "amb_time_fixed_s": round(wmean("amb_time_fixed_s") or 0, 1),
+                "amb_time_ctl_s": round(wmean("amb_time_ctl_s") or 0, 1),
+                "amb_time_fixed_median_s": round(wmean("amb_time_fixed_median_s") or 0, 1),
+                "amb_time_ctl_median_s": round(wmean("amb_time_ctl_median_s") or 0, 1),
+                "time_pct": round(wmean("time_pct") or 0, 1),
+                # CI cannot be computed for pooled rows without the underlying
+                # per-seed observations; set to null and document the reason.
+                "time_lo": None,
+                "time_hi": None,
+                "ci_note": (
+                    "Confidence interval not available for pooled rows. "
+                    "Routes use different fixed baselines; pooling the per-route "
+                    "CI bounds would not produce a valid interval."
+                ),
+                "time_pct_median": round(wmean("time_pct_median") or 0, 1),
+                "stops_fixed": round(wmean("stops_fixed") or 0, 2),
+                "stops_ctl": round(wmean("stops_ctl") or 0, 2),
+                "civ_fixed_s": round(wmean("civ_fixed_s") or 0, 1),
+                "civ_ctl_s": round(wmean("civ_ctl_s") or 0, 1),
+                "civ_pct": round(wmean("civ_pct") or 0, 1),
+                "civ_lo": None,
+                "civ_hi": None,
+                "red_entries": int(grp["red_entries"].sum()),
+            })
+
     return rows
 
 
@@ -111,6 +164,85 @@ def junction_queues(d: pd.DataFrame) -> dict:
             for agent, v in sorted(acc.items())
         }
     return out
+
+
+def build_counts(d: pd.DataFrame) -> dict:
+    """Count successful evaluation runs (seeds 6-15, de-duplicated by run_id).
+
+    Returns a counts object with:
+      - total: total number of runs included
+      - by_controller: {controller: count}
+      - by_scenario: {scenario: count}
+      - by_route: {str(route_id): count}
+      - detail: list of {scenario, route, controller, n, seeds}
+
+    Also records runs_expected (10 per group), so the difference from actual
+    is captured here and explained in docs/RESULTS_DEFINITIONS.md.
+    """
+    out: dict = {
+        "total": int(len(d)),
+        "by_controller": {},
+        "by_scenario": {},
+        "by_route": {},
+        "detail": [],
+        "missing": [],
+    }
+
+    for ctrl, g in d.groupby("controller"):
+        out["by_controller"][ctrl] = int(len(g))
+    for sc, g in d.groupby("scenario"):
+        out["by_scenario"][sc] = int(len(g))
+    for rt, g in d.groupby("route_id"):
+        out["by_route"][str(int(rt))] = int(len(g))
+
+    for (sc, rt, ctrl), g in d.groupby(["scenario", "route_id", "controller"]):
+        seeds_present = sorted(int(s) for s in g["seed"].tolist())
+        missing = [s for s in EVAL_SEEDS if s not in seeds_present]
+        out["detail"].append({
+            "scenario": sc,
+            "route": int(rt),
+            "controller": ctrl,
+            "n": len(seeds_present),
+            "seeds": seeds_present,
+        })
+        for s in missing:
+            out["missing"].append({
+                "scenario": sc,
+                "route": int(rt),
+                "controller": ctrl,
+                "seed": s,
+            })
+
+    return out
+
+
+def build_definitions() -> dict:
+    """Return plain-text definitions for terms used in the results."""
+    return {
+        "evaluation_seeds": (
+            "Seeds 6–15. Seeds 1–5 were used for tuning only and are excluded from "
+            "all reported results."
+        ),
+        "paired_change_vs_fixed": (
+            "Percentage change in ambulance travel time (or civilian mean time loss) "
+            "between the test controller and the fixed-time baseline, computed on "
+            "matched pairs sharing the same scenario, route, and seed. "
+            "Negative values mean the test controller is faster (better)."
+        ),
+        "pooled": (
+            "All routes combined. Pooled values are weighted means of per-route "
+            "point estimates, weighted by the number of paired seeds in each route. "
+            "Confidence intervals are not available for pooled rows: routes use "
+            "different fixed baselines, so the per-route CI bounds cannot be "
+            "averaged to form a valid pooled interval."
+        ),
+        "delay_to_other_traffic": (
+            "Mean time lost by non-ambulance vehicles, computed as SUMO tripinfo "
+            "'timeLoss' averaged over all completed civilian trips in the run. "
+            "Only completed trips contribute; unfinished and teleported vehicles "
+            "are excluded."
+        ),
+    }
 
 
 def scenario_run_counts(d: pd.DataFrame) -> dict:
@@ -152,11 +284,16 @@ def main() -> None:
         d[col] = pd.to_numeric(d[col], errors="coerce")
     d = d.dropna(subset=["ambulance_travel_time_s", "civilian_mean_time_loss_s"])
 
+    counts = build_counts(d)
+    definitions = build_definitions()
+
     payload = {
         "generated": date.today().isoformat(),
         "evaluation_seeds": "6-15",
         "runs_used": int(len(d)),
         "red_entries_total": int(d.ambulance_red_entries.fillna(0).sum()),
+        "counts": counts,
+        "definitions": definitions,
         "rows": paired_rows(d),
         "junction_queues": junction_queues(d),
         "scenario_run_counts": scenario_run_counts(d),
@@ -170,9 +307,24 @@ def main() -> None:
     for item in listing:
         shutil.copy2(REPLAYS / f"{item['id']}.json", FRONT / "replays" / f"{item['id']}.json")
     (FRONT / "replays" / "list.json").write_text(json.dumps(listing), encoding="utf-8")
-    print(f"web_results.json: {len(payload['rows'])} comparison rows from {len(d)} runs")
+
+    # Print summary
+    print(f"web_results.json: {len([r for r in payload['rows'] if r['route'] != 'all'])} per-route comparison rows "
+          f"+ {len([r for r in payload['rows'] if r['route'] == 'all'])} pooled rows "
+          f"from {len(d)} runs")
     print(f"replays copied: {len(listing)}")
     print(f"red entries in all evaluation runs: {payload['red_entries_total']}")
+    print()
+    print("Run counts by scenario / route / controller:")
+    for entry in counts["detail"]:
+        print(f"  {entry['scenario']:12s}  route {entry['route']}  {entry['controller']:30s}  n={entry['n']}")
+    if counts["missing"]:
+        print()
+        print("Missing runs (expected but not in data):")
+        for m in counts["missing"]:
+            print(f"  MISSING  {m['scenario']}/route{m['route']}/{m['controller']}/seed{m['seed']}")
+    else:
+        print("No missing runs.")
 
 
 if __name__ == "__main__":

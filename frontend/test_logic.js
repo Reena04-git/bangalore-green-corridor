@@ -3,7 +3,10 @@ const { groupReplays, frameAt, derive, pctText, whyText, eventStats, crossings,
         progressByFrame, nextCrossing, driverMessage, kpiRows, lastAmbulanceFrame,
         dispatchGroups, agentTimeline,
         tmControllerRows, modeTimeBreakdown,
-        auditRows, filterAudit, auditToCsv } = require("./logic.js");
+        auditRows, filterAudit, auditToCsv,
+        shortRouteNote, recoveryStatsNote,
+        ablationRows, controllerComparisonRows,
+        impactEstimate, recoveryStatsRows } = require("./logic.js");
 
 const list = [
   { id: "a", scenario: "peak", controller: "fixed", seed: 7, route_id: 1 },
@@ -313,5 +316,164 @@ const specialRows = auditRows([{ t: 1, agent: "A01", from_mode: "NORMAL", to_mod
                                   reason: 'test,reason "quoted"' }]);
 const csvSpecial = auditToCsv(specialRows);
 assert.ok(csvSpecial.includes('"test,reason ""quoted"""'));
+
+// --- shortRouteNote
+assert.strictEqual(shortRouteNote(305.5), "short route: little time for advance warning");
+assert.strictEqual(shortRouteNote(671.8), null);
+assert.strictEqual(shortRouteNote(399), "short route: little time for advance warning");
+assert.strictEqual(shortRouteNote(400), null);
+assert.strictEqual(shortRouteNote(null), null);
+
+// --- recoveryStatsNote
+const rNote80 = recoveryStatsNote(0.86, 22);
+assert.ok(rNote80.includes("86%"));
+assert.ok(rNote80.includes("same-timestep"));
+assert.ok(rNote80.includes("event-log"));
+assert.ok(rNote80.includes("not evidence"));
+assert.ok(rNote80.includes("seed-7") || rNote80.includes("available"));
+assert.ok(rNote80.includes("civilian-delay"));
+assert.ok(!rNote80.includes("no measurable effect"));                      // must not make causal claim
+const rNoteLow = recoveryStatsNote(0.5, 10);
+assert.ok(rNoteLow.includes("50%"));
+assert.ok(rNoteLow.includes("same-timestep"));
+assert.ok(rNoteLow.includes("not evidence"));
+assert.ok(rNoteLow.includes("civilian-delay"));
+assert.ok(!rNoteLow.includes("no measurable effect"));
+const rNoteNull = recoveryStatsNote(null, null);
+assert.ok(rNoteNull.includes("not available"));
+
+// --- ablationRows
+const mockWRabl = {
+  rows: [
+    { scenario: "peak", route: 1, controller: "adaptive",             n: 9,  time_pct: -4.3,  time_lo: -14.2, time_hi: 5.5,   amb_time_fixed_s: 723.7, amb_time_ctl_s: 684.2, civ_pct: 6.8,  civ_fixed_s: 249.9, civ_ctl_s: 265.9 },
+    { scenario: "peak", route: 1, controller: "full_no_coordination", n: 10, time_pct: -11.2, time_lo: -17.8, time_hi: -4.7,  amb_time_fixed_s: 718.7, amb_time_ctl_s: 632.1, civ_pct: -3.1, civ_fixed_s: 260.5, civ_ctl_s: 253.3 },
+    { scenario: "peak", route: 1, controller: "full_no_advance",      n: 10, time_pct: -11.2, time_lo: -17.8, time_hi: -4.7,  amb_time_fixed_s: 718.7, amb_time_ctl_s: 632.1, civ_pct: -3.1, civ_fixed_s: 260.5, civ_ctl_s: 253.3 },
+    { scenario: "peak", route: 1, controller: "full_loss100",         n: 10, time_pct: -11.2, time_lo: -17.8, time_hi: -4.7,  amb_time_fixed_s: 718.7, amb_time_ctl_s: 632.1, civ_pct: -3.1, civ_fixed_s: 260.5, civ_ctl_s: 253.3 },
+    { scenario: "peak", route: 1, controller: "full_loss30",          n: 10, time_pct: -19.7, time_lo: -26.5, time_hi: -12.8, amb_time_fixed_s: 718.7, amb_time_ctl_s: 571.0, civ_pct: -3.3, civ_fixed_s: 260.5, civ_ctl_s: 252.5 },
+    { scenario: "peak", route: 1, controller: "full_no_recovery",     n: 10, time_pct: -13.8, time_lo: -20.4, time_hi: -7.2,  amb_time_fixed_s: 718.7, amb_time_ctl_s: 613.3, civ_pct: -3.4, civ_fixed_s: 260.5, civ_ctl_s: 252.3 },
+    { scenario: "peak", route: 1, controller: "full",                 n: 10, time_pct: -22.7, time_lo: -29.9, time_hi: -15.5, amb_time_fixed_s: 718.7, amb_time_ctl_s: 548.5, civ_pct: -3.5, civ_fixed_s: 260.5, civ_ctl_s: 252.1 },
+  ]
+};
+const abl = ablationRows(mockWRabl);
+// Returns 7 rows in spec order
+assert.strictEqual(abl.length, 7);
+assert.strictEqual(abl[0].controller, "adaptive");
+assert.strictEqual(abl[6].controller, "full");
+// Values populated
+assert.strictEqual(abl[0].time_pct, -4.3);
+assert.strictEqual(abl[6].time_pct, -22.7);
+assert.strictEqual(abl[6].n, 10);
+// Labels distinct and correct
+assert.ok(abl[6].label === "Full system");
+assert.ok(abl[1].label.toLowerCase().includes("reactive"));
+assert.ok(abl[2].label.toLowerCase().includes("advance"));
+assert.ok(abl[3].label.toLowerCase().includes("100%"));
+assert.ok(abl[4].label.toLowerCase().includes("30%"));
+assert.ok(abl[5].label.toLowerCase().includes("recovery"));
+// Missing controller → nulls
+const ablMissing = ablationRows({ rows: [] });
+assert.strictEqual(ablMissing.length, 7);
+assert.ok(ablMissing.every(r => r.time_pct === null));
+// null input
+assert.strictEqual(ablationRows(null).length, 7);
+
+// --- controllerComparisonRows
+const ccr = controllerComparisonRows(mockWRabl, "peak");
+// fixed is absent from mockWRabl rows, so only adaptive, full_no_coordination, full present
+// adaptive, full_no_coordination, full → 3 rows (no "fixed" row since no fixed row in input)
+assert.ok(ccr.length >= 2);
+// Every row has a label
+assert.ok(ccr.every(r => typeof r.label === "string" && r.label.length > 0));
+// full row has correct ambulance time
+const fullCcr = ccr.find(r => r.controller === "full");
+assert.ok(fullCcr != null);
+assert.strictEqual(fullCcr.amb_ctl_s, 548.5);
+// missing scenario
+assert.deepStrictEqual(controllerComparisonRows(mockWRabl, "offpeak"), []);
+// null input
+assert.deepStrictEqual(controllerComparisonRows(null, "peak"), []);
+
+// Add fixed row for a fuller test
+const mockWRfull = {
+  rows: [
+    { scenario: "peak", route: 1, controller: "fixed",  n: 10, time_pct: 0,     time_lo: 0,     time_hi: 0,    amb_time_fixed_s: 718.7, amb_time_ctl_s: 718.7, civ_pct: 0,    civ_fixed_s: 260.5, civ_ctl_s: 260.5 },
+    { scenario: "peak", route: 1, controller: "adaptive",n: 9, time_pct: -4.3,  time_lo: -14.2, time_hi: 5.5,  amb_time_fixed_s: 723.7, amb_time_ctl_s: 684.2, civ_pct: 6.8,  civ_fixed_s: 249.9, civ_ctl_s: 265.9 },
+    { scenario: "peak", route: 1, controller: "full_no_coordination", n: 10, time_pct: -11.2, time_lo: -17.8, time_hi: -4.7, amb_time_fixed_s: 718.7, amb_time_ctl_s: 632.1, civ_pct: -3.1, civ_fixed_s: 260.5, civ_ctl_s: 253.3 },
+    { scenario: "peak", route: 1, controller: "full",   n: 10, time_pct: -22.7, time_lo: -29.9, time_hi: -15.5, amb_time_fixed_s: 718.7, amb_time_ctl_s: 548.5, civ_pct: -3.5, civ_fixed_s: 260.5, civ_ctl_s: 252.1 },
+  ]
+};
+const ccrFull = controllerComparisonRows(mockWRfull, "peak");
+assert.strictEqual(ccrFull.length, 4); // fixed, adaptive, full_no_coordination, full
+assert.strictEqual(ccrFull[0].controller, "fixed");
+assert.strictEqual(ccrFull[0].time_pct, null); // baseline has no % change
+assert.strictEqual(ccrFull[0].amb_ctl_s, 718.7); // baseline ambulance time = fixed
+assert.strictEqual(ccrFull[3].controller, "full");
+
+// --- impactEstimate
+const mockWRimp = {
+  rows: [
+    { scenario: "peak",    route: 1, controller: "full", n: 10,
+      amb_time_fixed_s: 718.7, amb_time_ctl_s: 548.5, time_pct: -22.7, time_lo: -29.9, time_hi: -15.5,
+      civ_fixed_s: 260.5, civ_ctl_s: 252.1, civ_pct: -3.5 },
+    { scenario: "offpeak", route: 1, controller: "full", n: 10,
+      amb_time_fixed_s: 671.8, amb_time_ctl_s: 565.0, time_pct: -15.9, time_lo: -20.3, time_hi: -11.5,
+      civ_fixed_s: 148.4, civ_ctl_s: 144.6, civ_pct: -2.7 },
+  ]
+};
+const imp = impactEstimate(mockWRimp, 100);
+// peak saved_s = 718.7 - 548.5 = 170.2
+assert.ok(Math.abs(imp.perScenario[1].saved_s - (718.7 - 548.5)) < 0.01);  // peak is index 1
+assert.strictEqual(imp.perScenario[1].n, 10);
+// CI: lo = -(time_hi/100)*fixed = -(-15.5/100)*718.7 ≈ 111.4
+assert.ok(Math.abs(imp.perScenario[1].ci_lo_s - (15.5 / 100 * 718.7)) < 0.1);
+// hours per year: peak saved = 170.2 s × 100 / 3600
+assert.ok(Math.abs(imp.hoursPerYear.peak - (170.2 * 100 / 3600)) < 0.1);
+// congested missing → NaN
+assert.ok(Number.isNaN(imp.hoursPerYear.congested));
+// 0 trips → 0 hours
+const imp0 = impactEstimate(mockWRimp, 0);
+assert.strictEqual(imp0.hoursPerYear.peak, 0);
+// null input
+const impNull = impactEstimate(null, 100);
+assert.ok(impNull.perScenario.every(r => r.saved_s === null));
+assert.ok(Number.isNaN(impNull.hoursPerYear.peak));
+
+// --- recoveryStatsRows
+const mockRecovery = {
+  runs_processed: 5,
+  overall: {
+    recovery: { count: 22, mean_s: 5.7, median_s: 0.0, share_zero: 0.864 },
+    hold:     { count: 22, mean_s: 26.2, median_s: 20.5, share_zero: 0.0 },
+    incomplete_recovery_count: 3
+  },
+  per_agent: {
+    "A04": {
+      recovery: { count: 3, mean_s: 0.0, median_s: 0.0, share_zero: 1.0 },
+      hold:     { count: 3, mean_s: 19.0, median_s: 19.0, share_zero: 0.0 },
+      incomplete_recovery_count: 1
+    },
+    "A07": {
+      recovery: { count: 9, mean_s: 13.9, median_s: 0.0, share_zero: 0.667 },
+      hold:     { count: 9, mean_s: 36.3, median_s: 27.0, share_zero: 0.0 },
+      incomplete_recovery_count: 2
+    }
+  }
+};
+const rst = recoveryStatsRows(mockRecovery);
+// Overall + 2 agents = 3 rows
+assert.strictEqual(rst.length, 3);
+assert.strictEqual(rst[0].agent, "Overall");
+assert.strictEqual(rst[0].recovery_count, 22);
+assert.strictEqual(rst[0].recovery_share_zero, 0.864);
+assert.strictEqual(rst[0].hold_mean_s, 26.2);
+assert.strictEqual(rst[0].incomplete_recovery_count, 3);
+// Agents sorted alphabetically: A04 then A07
+assert.strictEqual(rst[1].agent, "A04");
+assert.strictEqual(rst[2].agent, "A07");
+assert.strictEqual(rst[2].recovery_mean_s, 13.9);
+assert.strictEqual(rst[1].incomplete_recovery_count, 1);
+assert.strictEqual(rst[2].incomplete_recovery_count, 2);
+// null input
+assert.deepStrictEqual(recoveryStatsRows(null), []);
 
 console.log("logic tests passed");
