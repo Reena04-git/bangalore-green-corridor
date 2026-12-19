@@ -56,8 +56,8 @@ function setReplay(panel, rep) {
   Object.values(panel.markers).forEach(m => m.remove());
   panel.markers = {};
   panel.vehicles.clearLayers();
-  [panel.amb, panel.route, panel.hospital].forEach(layer => layer && layer.remove());
-  panel.amb = null;
+  resetAmbulance(panel);
+  [panel.route, panel.hospital].forEach(layer => layer && layer.remove());
   const header = rep.header || {};
   const route = (header.ambulance_route || []).map(p => [p[0], p[1]]);
   panel.cross = crossings(route, header.agents || []);
@@ -108,32 +108,15 @@ function renderPanel(panel, rel) {
   let status = "Dispatching";
   if (f.ambulance) {
     let { lat, lon } = f.ambulance;
-    let nextLat = lat, nextLon = lon;
+    let nLat = null, nLon = null;
     if (next && next.ambulance) {
-      nextLat = next.ambulance.lat; nextLon = next.ambulance.lon;
-      lat = lerp(lat, nextLat, frac); lon = lerp(lon, nextLon, frac);
+      nLat = next.ambulance.lat; nLon = next.ambulance.lon;
+      lat = lerp(lat, nLat, frac); lon = lerp(lon, nLon, frac);
     }
-    // Bearing from current to next position → rotate icon to face direction of travel.
-    // The 🚑 emoji faces right (east = 90°). We compute the geographic bearing and
-    // subtract 90° so that 0° bearing (north) rotates the icon −90° (pointing up).
-    const dLat = nextLat - f.ambulance.lat;
-    const dLon = nextLon - f.ambulance.lon;
-    const bearingDeg = (Math.atan2(dLon, dLat) * 180 / Math.PI + 360) % 360;
-    const rotateDeg = bearingDeg - 90; // emoji default faces east
-    const iconHtml = `<span style="display:inline-block;transform:rotate(${rotateDeg.toFixed(0)}deg);font-size:26px;line-height:30px">🚑</span>`;
-    if (!panel.amb) {
-      panel.amb = L.marker([lat, lon], {
-        zIndexOffset: 1000,
-        icon: L.divIcon({ className: "emoji-icon amb", html: iconHtml, iconSize: [30, 30], iconAnchor: [15, 15] })
-      }).addTo(panel.map);
-    } else {
-      panel.amb.setLatLng([lat, lon]);
-      panel.amb.setIcon(L.divIcon({ className: "emoji-icon amb", html: iconHtml, iconSize: [30, 30], iconAnchor: [15, 15] }));
-    }
+    updateAmbulance(panel, lat, lon, nLat, nLon, f.ambulance.stopped);
     status = f.ambulance.stopped ? "Stopped" : `Moving ${(Math.max(0, f.ambulance.speed || 0) * 3.6).toFixed(0)} km/h`;
   } else if (panel.amb) {
-    panel.amb.remove();
-    panel.amb = null;
+    resetAmbulance(panel);
     status = "Arrived";
   } else if (rel > 5) {
     status = "Arrived";
